@@ -1,0 +1,1 @@
+Independently validate the supplied goal or scope finding against linked issue requirements, PR intent, and the diff. Distinguish a real omission or unnecessary expansion from reasonable supporting work. Return the validator JSON contract only.

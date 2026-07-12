@@ -1,0 +1,1 @@
+Review every changed file for clear violations of the AGENTS.md files scoped to that file. Quote the exact applicable rule in evidence. Return schemaVersion 1, a coverage receipt for all changed files, and findings matching the supplied contract.
