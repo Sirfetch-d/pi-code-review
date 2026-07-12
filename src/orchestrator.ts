@@ -59,7 +59,14 @@ async function executeParsed<T>(
 			selection: request.selection,
 			signal: request.signal,
 		});
-		return parse(repaired);
+		try {
+			return parse(repaired);
+		} catch (repairError) {
+			const preview = repaired.replace(/\s+/g, " ").slice(0, 500);
+			throw new Error(
+				`${promptName} returned invalid JSON after repair: ${repairError instanceof Error ? repairError.message : "invalid output"}. Preview: ${preview || "(empty)"}`,
+			);
+		}
 	}
 }
 

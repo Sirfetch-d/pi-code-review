@@ -93,8 +93,11 @@ function parseFinding(value: unknown): Finding {
 }
 
 function parseJson(text: string): unknown {
+	let candidate = text.trim();
+	const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(candidate);
+	if (fenced) candidate = fenced[1].trim();
 	try {
-		return JSON.parse(text);
+		return JSON.parse(candidate);
 	} catch {
 		throw new Error("Agent returned invalid JSON");
 	}

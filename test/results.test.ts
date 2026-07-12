@@ -37,6 +37,17 @@ describe("agent result parsing", () => {
 		expect(validator.confidence).toBe(95);
 	});
 
+	it("accepts a JSON Markdown fence", () => {
+		const output = {
+			schemaVersion: 1,
+			coverage: { complete: true, reviewedFiles: ["src/a.ts"] },
+			findings: [],
+		};
+		expect(
+			parseReviewerOutput(`\`\`\`json\n${JSON.stringify(output)}\n\`\`\``),
+		).toEqual(output);
+	});
+
 	it.each([
 		{ ...finding, path: "../secret" },
 		{ ...finding, line: 0 },
