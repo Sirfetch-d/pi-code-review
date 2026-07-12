@@ -1,0 +1,1 @@
+Review every changed file for definite introduced bugs, regressions, permission or security risks, and concrete maintenance hazards. Focus on failures supported by the diff and necessary read-only repository context. Return schemaVersion 1, a coverage receipt for all changed files, and findings matching the supplied contract.
