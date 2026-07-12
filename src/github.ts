@@ -80,9 +80,12 @@ function parseFiles(value: unknown): ChangedFile[] {
 	return value.map((item) => {
 		if (!isRecord(item)) throw new Error("gh returned an invalid changed file");
 		const previousPath = item.previousFilename;
+		const statusValue = item.changeType ?? item.status;
+		if (typeof statusValue !== "string")
+			throw new Error("gh response is missing changed file changeType");
 		return {
 			path: stringField(item, "path"),
-			status: stringField(item, "status"),
+			status: statusValue,
 			additions: numberField(item, "additions"),
 			deletions: numberField(item, "deletions"),
 			...(typeof previousPath === "string" ? { previousPath } : {}),

@@ -25,7 +25,12 @@ describe("resolvePullRequest", () => {
 					baseRefOid: "base",
 					headRefOid: "head",
 					files: [
-						{ path: "a.ts", status: "modified", additions: 1, deletions: 0 },
+						{
+							path: "a.ts",
+							changeType: "MODIFIED",
+							additions: 1,
+							deletions: 0,
+						},
 					],
 					closingIssuesReferences: [],
 					comments: [],
