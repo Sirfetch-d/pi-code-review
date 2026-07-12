@@ -22,6 +22,7 @@ for (const required of [
 	"src/prompts/shared.md",
 	"src/prompts/objective-review.md",
 	"README.md",
+	"CHANGELOG.md",
 	"LICENSE",
 ]) {
 	if (!files.has(required))

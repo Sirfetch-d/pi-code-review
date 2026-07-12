@@ -91,7 +91,7 @@ npm run test
 npm run pack:check
 ```
 
-The implementation follows the approved [design](docs/superpowers/specs/2026-07-12-pi-code-review-design.md).
+The implementation follows the approved [design](docs/superpowers/specs/2026-07-12-pi-code-review-design.md). Release history is recorded in the [changelog](CHANGELOG.md).
 
 ## License
 
