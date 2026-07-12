@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type ProcessRunner, runChecked, runProcess } from "./process.ts";
+import { type ProcessRunner, runChecked } from "./process.ts";
 import type { ModelSelection } from "./types.ts";
 
 export interface PiAgentRequest {
@@ -80,6 +81,126 @@ function finalAssistantText(output: string): string {
 	return finalText;
 }
 
+function updateFinalText(line: string, current: string): string {
+	if (!line.trim()) return current;
+	let event: unknown;
+	try {
+		event = JSON.parse(line);
+	} catch {
+		throw new Error("Pi subprocess returned malformed JSONL");
+	}
+	if (
+		typeof event !== "object" ||
+		event === null ||
+		!("type" in event) ||
+		event.type !== "message_end" ||
+		!("message" in event) ||
+		typeof event.message !== "object" ||
+		event.message === null
+	) {
+		return current;
+	}
+	const message = event.message as Record<string, unknown>;
+	if (message.stopReason === "error" || message.stopReason === "aborted") {
+		throw new Error(
+			typeof message.errorMessage === "string"
+				? message.errorMessage
+				: `Pi stopped: ${message.stopReason}`,
+		);
+	}
+	if (message.role !== "assistant" || !Array.isArray(message.content))
+		return current;
+	let updated = current;
+	for (const part of message.content) {
+		if (
+			typeof part === "object" &&
+			part !== null &&
+			"type" in part &&
+			part.type === "text" &&
+			"text" in part &&
+			typeof part.text === "string"
+		) {
+			updated = part.text;
+		}
+	}
+	return updated;
+}
+
+function runStreamingPi(
+	command: string,
+	args: string[],
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, {
+			cwd,
+			shell: false,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let buffer = "";
+		let stderr = "";
+		let finalText = "";
+		let failure: Error | undefined;
+		let aborted = false;
+		let closed = false;
+		let killTimer: NodeJS.Timeout | undefined;
+
+		const fail = (error: Error) => {
+			if (failure) return;
+			failure = error;
+			child.kill("SIGTERM");
+		};
+		const processLine = (line: string) => {
+			try {
+				finalText = updateFinalText(line, finalText);
+			} catch (error) {
+				fail(
+					error instanceof Error ? error : new Error("Invalid Pi JSONL event"),
+				);
+			}
+		};
+		child.stdout.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString("utf8");
+			const lines = buffer.split("\n");
+			buffer = lines.pop() ?? "";
+			for (const line of lines) processLine(line);
+			if (buffer.length > 16 * 1024 * 1024)
+				fail(new Error("Pi emitted an oversized JSONL record"));
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			if (stderr.length < 1024 * 1024) stderr += chunk.toString("utf8");
+		});
+		const abort = () => {
+			aborted = true;
+			child.kill("SIGTERM");
+			killTimer = setTimeout(() => {
+				if (!closed) child.kill("SIGKILL");
+			}, 5000);
+		};
+		if (signal?.aborted) abort();
+		else signal?.addEventListener("abort", abort, { once: true });
+		child.on("error", (error) =>
+			fail(new Error(`Failed to start ${command}: ${error.message}`)),
+		);
+		child.on("close", (exitCode) => {
+			closed = true;
+			if (killTimer) clearTimeout(killTimer);
+			signal?.removeEventListener("abort", abort);
+			if (buffer.trim() && !failure) processLine(buffer);
+			if (failure) reject(failure);
+			else if (aborted) reject(new Error(`${command} was aborted`));
+			else if (exitCode !== 0)
+				reject(
+					new Error(`${command} exited with ${exitCode}: ${stderr.trim()}`),
+				);
+			else if (!finalText)
+				reject(new Error("Pi subprocess returned no final assistant output"));
+			else resolve(finalText);
+		});
+	});
+}
+
 export async function runPiAgent(request: PiAgentRequest): Promise<string> {
 	const directory = await fs.mkdtemp(
 		path.join(os.tmpdir(), "pi-code-review-prompt-"),
@@ -111,7 +232,15 @@ export async function runPiAgent(request: PiAgentRequest): Promise<string> {
 			request.task,
 		];
 		const resolved = invocation(request.executable, args);
-		const result = await runChecked(request.runner ?? runProcess, {
+		if (!request.runner) {
+			return await runStreamingPi(
+				resolved.command,
+				resolved.args,
+				request.cwd,
+				request.signal,
+			);
+		}
+		const result = await runChecked(request.runner, {
 			command: resolved.command,
 			args: resolved.args,
 			cwd: request.cwd,
