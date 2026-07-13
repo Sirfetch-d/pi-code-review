@@ -1,10 +1,13 @@
 # Changelog
 
+## 0.1.4 - 2026-07-13
+
+- Localized only final terminal and GitHub review templates to Chinese when applicable AGENTS.md content is predominantly Chinese.
+
 ## 0.1.3 - 2026-07-13
 
 - Added dynamic exact-file coverage contracts and one targeted retry for mismatched reviewers.
 - Added reviewer-labelled missing and unexpected path diagnostics for persistent coverage failures.
-- Localized only final terminal and GitHub review templates to Chinese when applicable AGENTS.md content is predominantly Chinese.
 
 ## 0.1.2 - 2026-07-13
 

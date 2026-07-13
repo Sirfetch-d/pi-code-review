@@ -29,7 +29,7 @@ describe("buildReviewPayload", () => {
 		const payload = buildReviewPayload(result);
 		expect(payload.event).toBe("COMMENT");
 		expect(payload.body).toContain("No issues found");
-		expect(payload.body).toContain("<!-- pi-code-review@0.1.3 head:head -->");
+		expect(payload.body).toContain("<!-- pi-code-review@0.1.4 head:head -->");
 	});
 
 	it("refuses incomplete reviews", () => {
@@ -42,6 +42,6 @@ describe("buildReviewPayload", () => {
 		const payload = buildReviewPayload(result, "zh-CN");
 		expect(payload.body).toContain("## 代码审查");
 		expect(payload.body).toContain("未发现问题");
-		expect(payload.body).toContain("<!-- pi-code-review@0.1.3 head:head -->");
+		expect(payload.body).toContain("<!-- pi-code-review@0.1.4 head:head -->");
 	});
 });
