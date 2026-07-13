@@ -65,6 +65,8 @@ Supported thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`
 6. Filter invalid, low-confidence, duplicate, and out-of-diff findings.
 7. Render the terminal report or submit one atomic GitHub `COMMENT` review.
 
+While the review runs, Pi shows an animated stage indicator with elapsed time and reviewer or validator completion counts. The conversation retains concise milestones for PR resolution, triage, task summary, independent review, validation, and the final result. It never displays child-agent reasoning or raw subprocess output.
+
 A reviewer must return a coverage receipt for every changed file. Missing coverage, invalid output after one repair attempt, model failure, or cancellation makes the review incomplete. Incomplete reviews are never published.
 
 ## GitHub comments
@@ -75,6 +77,7 @@ Published reviews include an AI-generated disclaimer and a hidden package-versio
 
 ## Troubleshooting
 
+- Pi opens without its normal startup information: set `"quietStartup": false` in `~/.pi/agent/settings.json`. Use `pi --verbose` for a one-time override. This package does not change Pi's startup setting.
 - `No active Pi model is selected`: select a model in Pi before running the command.
 - `gh ... exited`: run `gh auth status` and confirm the current checkout matches the PR URL repository.
 - No PR for the current branch: pass a PR number or URL.

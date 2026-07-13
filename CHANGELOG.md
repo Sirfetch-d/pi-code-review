@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 - 2026-07-13
+
+- Added an animated `/code-review` stage indicator with elapsed time and parallel-work counters.
+- Added concise conversation milestones for PR resolution, triage, summary, review, and validation.
+- Documented Pi's `quietStartup` setting and the `pi --verbose` override.
+
 ## 0.1.1 - 2026-07-13
 
 - Fixed linked issue loading for pull requests in public and private repositories.

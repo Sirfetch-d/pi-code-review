@@ -24,17 +24,48 @@ export interface AgentExecution {
 
 export type AgentExecutor = (execution: AgentExecution) => Promise<string>;
 
+export type ReviewStage =
+	| "triage"
+	| "summary"
+	| "reviewers"
+	| "validation"
+	| "aggregation";
+
+export type ReviewProgressEvent =
+	| { type: "stage"; stage: ReviewStage; total?: number }
+	| { type: "triage-complete"; review: boolean; reason: string }
+	| { type: "summary-complete"; summary: string }
+	| { type: "reviewer-complete"; completed: number; total: number }
+	| { type: "reviewers-complete"; total: number; candidates: number }
+	| { type: "validator-complete"; completed: number; total: number }
+	| { type: "validation-complete"; total: number; accepted: number }
+	| { type: "aggregation-complete"; findings: number }
+	| { type: "failed"; stage: ReviewStage; message: string }
+	| { type: "aborted"; stage: ReviewStage };
+
 export interface OrchestratorRequest {
 	snapshot: PullRequestSnapshot;
 	manifestPath: string;
 	selection: ModelSelection;
 	execute: AgentExecutor;
 	signal?: AbortSignal;
+	onProgress?: (event: ReviewProgressEvent) => void | Promise<void>;
 }
 
 const REVIEWER_CONTRACT = `Return JSON: {"schemaVersion":1,"coverage":{"complete":boolean,"reviewedFiles":["path"]},"findings":[Finding]}. Finding is either {"kind":"code","id":"...","category":"instructions|bug|regression|permission|security|maintenance|goal|scope","title":"...","description":"...","evidence":"...","introducedByPr":"...","path":"...","line":1,"side":"LEFT|RIGHT","startLine":1 optional,"suggestion":"..." optional} or {"kind":"task-omission", same base fields, "requirement":"...", "path":"..." optional}.`;
 
 const VALIDATOR_CONTRACT = `Return JSON: {"schemaVersion":1,"findingId":"...","valid":boolean,"confidence":0-100 integer,"evidence":"...","rejectionReason":"..." optional,"finding":the complete corrected Finding}.`;
+
+async function reportProgress(
+	request: OrchestratorRequest,
+	event: ReviewProgressEvent,
+): Promise<void> {
+	try {
+		await request.onProgress?.(event);
+	} catch {
+		// Progress is observational and must never affect review semantics.
+	}
+}
 
 async function executeParsed<T>(
 	request: OrchestratorRequest,
@@ -113,14 +144,21 @@ function validatorPrompt(finding: Finding): PromptName {
 export async function runReview(
 	request: OrchestratorRequest,
 ): Promise<ReviewResult> {
+	let activeStage: ReviewStage = "triage";
 	try {
 		const baseTask = `Snapshot manifest: ${request.manifestPath}. Read every referenced file needed for your role.`;
+		await reportProgress(request, { type: "stage", stage: activeStage });
 		const triage = await executeParsed(
 			request,
 			"triage",
 			baseTask,
 			parseTriage,
 		);
+		await reportProgress(request, {
+			type: "triage-complete",
+			review: triage.review,
+			reason: triage.reason,
+		});
 		if (!triage.review) {
 			return {
 				status: "skipped",
@@ -130,12 +168,18 @@ export async function runReview(
 				failures: [],
 			};
 		}
+		activeStage = "summary";
+		await reportProgress(request, { type: "stage", stage: activeStage });
 		const summary = await executeParsed(
 			request,
 			"summary",
 			baseTask,
 			parseSummary,
 		);
+		await reportProgress(request, {
+			type: "summary-complete",
+			summary,
+		});
 		const reviewerNames: PromptName[] = [
 			"instructions-review",
 			"instructions-review",
@@ -144,17 +188,47 @@ export async function runReview(
 			"objective-review",
 		];
 		const reviewerTask = `${baseTask}\n\nPR summary: ${summary}\n\n${REVIEWER_CONTRACT}`;
+		activeStage = "reviewers";
+		await reportProgress(request, {
+			type: "stage",
+			stage: activeStage,
+			total: reviewerNames.length,
+		});
+		let reviewerCompleted = 0;
 		const reviewers = await Promise.all(
-			reviewerNames.map((name) =>
-				executeParsed(request, name, reviewerTask, parseReviewerOutput),
-			),
+			reviewerNames.map(async (name) => {
+				const reviewer = await executeParsed(
+					request,
+					name,
+					reviewerTask,
+					parseReviewerOutput,
+				);
+				verifyCoverage(
+					reviewer,
+					request.snapshot.files.map((file) => file.path),
+				);
+				reviewerCompleted += 1;
+				await reportProgress(request, {
+					type: "reviewer-complete",
+					completed: reviewerCompleted,
+					total: reviewerNames.length,
+				});
+				return reviewer;
+			}),
 		);
-		for (const reviewer of reviewers)
-			verifyCoverage(
-				reviewer,
-				request.snapshot.files.map((file) => file.path),
-			);
 		const candidates = reviewers.flatMap((reviewer) => reviewer.findings);
+		await reportProgress(request, {
+			type: "reviewers-complete",
+			total: reviewerNames.length,
+			candidates: candidates.length,
+		});
+		activeStage = "validation";
+		await reportProgress(request, {
+			type: "stage",
+			stage: activeStage,
+			total: candidates.length,
+		});
+		let validatorCompleted = 0;
 		const validations = await mapLimited(candidates, 4, async (finding) => {
 			const validation = await executeParsed(
 				request,
@@ -168,16 +242,41 @@ export async function runReview(
 			) {
 				throw new Error(`Validator changed finding identity ${finding.id}`);
 			}
+			validatorCompleted += 1;
+			await reportProgress(request, {
+				type: "validator-complete",
+				completed: validatorCompleted,
+				total: candidates.length,
+			});
 			return validation;
+		});
+		const accepted = validations.filter(
+			(validation) =>
+				validation.valid &&
+				validation.confidence >= 80 &&
+				validation.findingId === validation.finding.id,
+		).length;
+		await reportProgress(request, {
+			type: "validation-complete",
+			total: candidates.length,
+			accepted,
+		});
+		activeStage = "aggregation";
+		await reportProgress(request, { type: "stage", stage: activeStage });
+		const findings = finalizeFindings(validations, request.snapshot.diff);
+		await reportProgress(request, {
+			type: "aggregation-complete",
+			findings: findings.length,
 		});
 		return {
 			status: "complete",
 			snapshot: request.snapshot,
-			findings: finalizeFindings(validations, request.snapshot.diff),
+			findings,
 			failures: [],
 		};
 	} catch (error) {
 		if (request.signal?.aborted) {
+			await reportProgress(request, { type: "aborted", stage: activeStage });
 			return {
 				status: "aborted",
 				snapshot: request.snapshot,
@@ -187,6 +286,11 @@ export async function runReview(
 		}
 		const message =
 			error instanceof Error ? error.message : "Unknown review failure";
+		await reportProgress(request, {
+			type: "failed",
+			stage: activeStage,
+			message,
+		});
 		return {
 			status: "incomplete",
 			snapshot: request.snapshot,

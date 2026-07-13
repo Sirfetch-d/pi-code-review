@@ -8,6 +8,7 @@ import {
 import { resolveInstructions } from "../src/instructions.ts";
 import { runReview } from "../src/orchestrator.ts";
 import { runPiAgent } from "../src/pi-process.ts";
+import { ReviewProgressPresenter } from "../src/progress.ts";
 import { buildReviewPayload } from "../src/publication.ts";
 import { renderReport } from "../src/report.ts";
 import { writeSnapshot } from "../src/snapshot.ts";
@@ -24,6 +25,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("code-review", {
 		description: "Review a GitHub pull request with independent Pi agents",
 		handler: async (args, ctx) => {
+			let progress: ReviewProgressPresenter | undefined;
 			try {
 				const options = parseArguments(args);
 				if (!ctx.model) throw new Error("No active Pi model is selected");
@@ -37,12 +39,19 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 					model: options.model ?? `${ctx.model.provider}/${ctx.model.id}`,
 					thinking: options.thinking ?? (inheritedThinking as ThinkingLevel),
 				};
-				ctx.ui.notify("Resolving pull request", "info");
+				progress = new ReviewProgressPresenter(ctx.ui, (content) =>
+					display(pi, content),
+				);
+				progress.update("Resolving pull request");
 				const resolved = await resolvePullRequest(options.target, {
 					cwd: ctx.cwd,
 					signal: ctx.signal,
 				});
 				const { snapshot } = resolved;
+				progress.milestone("Pull request resolved", [
+					`PR #${snapshot.number}: ${snapshot.title}`,
+					`${snapshot.files.length} changed file${snapshot.files.length === 1 ? "" : "s"}; ${snapshot.linkedIssues.length} linked issue${snapshot.linkedIssues.length === 1 ? "" : "s"}.`,
+				]);
 				if (snapshot.state !== "OPEN" || snapshot.isDraft) {
 					display(
 						pi,
@@ -57,6 +66,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 					);
 					return;
 				}
+				progress.update("Preparing review snapshot");
 				await verifyLocalCheckout(
 					resolved.repositoryRoot,
 					snapshot.headSha,
@@ -69,12 +79,12 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 				);
 				const files = await writeSnapshot(snapshot, instructions);
 				try {
-					ctx.ui.notify("Running independent reviewers", "info");
 					const result = await runReview({
 						snapshot,
 						manifestPath: files.manifestPath,
 						selection,
 						signal: ctx.signal,
+						onProgress: (event) => progress?.handle(event),
 						execute: (execution) =>
 							runPiAgent({
 								...execution,
@@ -87,6 +97,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 						ctx.ui.notify("Incomplete review was not published", "warning");
 						return;
 					}
+					progress.update("Publishing GitHub review");
 					await publishReview(
 						snapshot.owner,
 						snapshot.repo,
@@ -103,6 +114,8 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 					error instanceof Error ? error.message : "Code review failed",
 					"error",
 				);
+			} finally {
+				progress?.dispose();
 			}
 		},
 	});
