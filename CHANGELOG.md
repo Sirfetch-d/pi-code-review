@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-07-13
+
+- Fixed linked issue loading for pull requests in public and private repositories.
+- Skipped diff and linked issue requests for draft and closed pull requests.
+
 ## 0.1.0 - 2026-07-12
 
 - Added `/code-review` with current-branch, PR number, and PR URL targets.
