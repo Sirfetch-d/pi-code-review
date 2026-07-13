@@ -8,6 +8,7 @@ import type {
 import { PACKAGE_VERSION } from "./version.ts";
 
 const REVIEW_MARKER_PREFIX = "<!-- pi-code-review@";
+const LINKED_ISSUE_CONCURRENCY = 4;
 
 interface GitHubContext {
 	cwd: string;
@@ -18,6 +19,13 @@ interface GitHubContext {
 export interface ResolvedPullRequest {
 	repositoryRoot: string;
 	snapshot: PullRequestSnapshot;
+}
+
+interface LinkedIssueReference {
+	number: number;
+	url: string;
+	owner: string;
+	repo: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,19 +101,108 @@ function parseFiles(value: unknown): ChangedFile[] {
 	});
 }
 
-function parseIssues(value: unknown): LinkedIssue[] {
+function referenceRecord(
+	value: unknown,
+	path: string,
+): Record<string, unknown> {
+	if (!isRecord(value))
+		throw new Error(`gh response is missing object ${path}`);
+	return value;
+}
+
+function referenceString(
+	record: Record<string, unknown>,
+	key: string,
+	path: string,
+): string {
+	const value = record[key];
+	if (typeof value !== "string")
+		throw new Error(`gh response is missing string field ${path}`);
+	return value;
+}
+
+function referenceNumber(
+	record: Record<string, unknown>,
+	key: string,
+	path: string,
+): number {
+	const value = record[key];
+	if (typeof value !== "number")
+		throw new Error(`gh response is missing number field ${path}`);
+	return value;
+}
+
+function parseIssueReferences(value: unknown): LinkedIssueReference[] {
 	if (value === undefined) return [];
 	if (!Array.isArray(value))
 		throw new Error("gh returned invalid linked issues");
-	return value.map((item) => {
-		if (!isRecord(item)) throw new Error("gh returned an invalid linked issue");
+	return value.map((item, index) => {
+		const path = `closingIssuesReferences[${index}]`;
+		const reference = referenceRecord(item, path);
+		const repository = referenceRecord(
+			reference.repository,
+			`${path}.repository`,
+		);
+		const owner = referenceRecord(repository.owner, `${path}.repository.owner`);
 		return {
-			number: numberField(item, "number"),
-			title: stringField(item, "title"),
-			body: typeof item.body === "string" ? item.body : "",
-			url: stringField(item, "url"),
+			number: referenceNumber(reference, "number", `${path}.number`),
+			url: referenceString(reference, "url", `${path}.url`),
+			owner: referenceString(owner, "login", `${path}.repository.owner.login`),
+			repo: referenceString(repository, "name", `${path}.repository.name`),
 		};
 	});
+}
+
+async function hydrateLinkedIssue(
+	reference: LinkedIssueReference,
+	context: GitHubContext,
+): Promise<LinkedIssue> {
+	const identity = `${reference.owner}/${reference.repo}#${reference.number}`;
+	try {
+		const raw = await gh(context, [
+			"issue",
+			"view",
+			String(reference.number),
+			"--repo",
+			`${reference.owner}/${reference.repo}`,
+			"--json",
+			"number,title,body,url",
+		]);
+		const issue = parseJson(raw, `linked issue ${identity}`);
+		return {
+			number: numberField(issue, "number"),
+			title: stringField(issue, "title"),
+			body: typeof issue.body === "string" ? issue.body : "",
+			url: stringField(issue, "url"),
+		};
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new Error(`Unable to load linked issue ${identity}: ${detail}`);
+	}
+}
+
+async function hydrateLinkedIssues(
+	references: LinkedIssueReference[],
+	context: GitHubContext,
+): Promise<LinkedIssue[]> {
+	const issues = new Array<LinkedIssue>(references.length);
+	let nextIndex = 0;
+	const worker = async () => {
+		while (nextIndex < references.length) {
+			const index = nextIndex;
+			nextIndex += 1;
+			const reference = references[index];
+			if (reference)
+				issues[index] = await hydrateLinkedIssue(reference, context);
+		}
+	};
+	await Promise.all(
+		Array.from(
+			{ length: Math.min(LINKED_ISSUE_CONCURRENCY, references.length) },
+			worker,
+		),
+	);
+	return issues;
 }
 
 function extractBodies(value: unknown): Array<{ body: string; url?: string }> {
@@ -203,10 +300,16 @@ export async function resolvePullRequest(
 		throw new Error("gh response is missing draft state");
 	const headSha = stringField(data, "headRefOid");
 	const state = stringField(data, "state");
-	const diff =
-		state === "OPEN" && !isDraft
-			? await gh(context, ["pr", "diff", ...targetArgument(target)])
-			: "";
+	const shouldLoadReviewContext = state === "OPEN" && !isDraft;
+	const linkedIssues = shouldLoadReviewContext
+		? await hydrateLinkedIssues(
+				parseIssueReferences(data.closingIssuesReferences),
+				context,
+			)
+		: [];
+	const diff = shouldLoadReviewContext
+		? await gh(context, ["pr", "diff", ...targetArgument(target)])
+		: "";
 
 	return {
 		repositoryRoot,
@@ -224,7 +327,7 @@ export async function resolvePullRequest(
 			headSha,
 			files: parseFiles(data.files),
 			diff,
-			linkedIssues: parseIssues(data.closingIssuesReferences),
+			linkedIssues,
 			existingReviewUrl: findExistingReview(
 				headSha,
 				data.comments,
