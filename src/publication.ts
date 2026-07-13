@@ -51,6 +51,14 @@ export function buildReviewPayload(
 				? `\n\n发现 ${inline.length} 个高置信行内问题。`
 				: `\n\nFound ${inline.length} high-confidence inline issue${inline.length === 1 ? "" : "s"}.`;
 	}
+	body +=
+		result.findings.length === 0
+			? language === "zh-CN"
+				? "\n\n**合并结论：从本次代码审查结果看，建议合并。**"
+				: "\n\n**Merge recommendation: Merge based on this code review.**"
+			: language === "zh-CN"
+				? "\n\n**合并结论：不建议当前合并，请先解决上述高置信问题。**"
+				: "\n\n**Merge recommendation: Do not merge until the high-confidence issues above are resolved.**";
 	body += `\n\n${FOOTER}\n\n${reviewMarker(result.snapshot.headSha)}`;
 	return {
 		commit_id: result.snapshot.headSha,

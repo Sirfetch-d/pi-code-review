@@ -73,7 +73,7 @@ A reviewer receives the exact dynamic changed-file list and must return a matchi
 
 ## GitHub comments
 
-`--comment` publishes one pull request review. Mappable findings become inline comments; task omissions without a safe diff location remain in the review summary. The package never approves a PR or requests changes.
+`--comment` publishes one pull request review. Mappable findings become inline comments; task omissions without a safe diff location remain in the review summary. Terminal and GitHub summaries include an explicit advisory merge recommendation. The package never submits a formal GitHub approval or requests changes.
 
 Published reviews include an AI-generated disclaimer and a hidden package-version/head-SHA marker. A second `--comment` run on the same head SHA is skipped; a new head SHA can be reviewed again.
 
