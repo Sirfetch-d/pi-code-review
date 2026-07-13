@@ -32,7 +32,7 @@ describe("buildReviewPayload", () => {
 		expect(payload.body).toContain(
 			"Merge recommendation: Merge based on this code review.",
 		);
-		expect(payload.body).toContain("<!-- pi-code-review@0.1.5 head:head -->");
+		expect(payload.body).toContain("<!-- pi-code-review@0.1.6 head:head -->");
 	});
 
 	it("refuses incomplete reviews", () => {
@@ -48,6 +48,6 @@ describe("buildReviewPayload", () => {
 		expect(payload.body).toContain(
 			"合并结论：从本次代码审查结果看，建议合并。",
 		);
-		expect(payload.body).toContain("<!-- pi-code-review@0.1.5 head:head -->");
+		expect(payload.body).toContain("<!-- pi-code-review@0.1.6 head:head -->");
 	});
 });

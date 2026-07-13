@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.1.6 - 2026-07-13
+
+- Added an explicit advisory merge conclusion to final terminal and GitHub review summaries, including an indeterminate result for incomplete reviews.
+
 ## 0.1.5 - 2026-07-13
 
 - Localized only final terminal and GitHub review templates to Chinese when applicable AGENTS.md content is predominantly Chinese.
-- Added an explicit advisory merge conclusion to final terminal and GitHub review summaries, including an indeterminate result for incomplete reviews.
 
 ## 0.1.3 - 2026-07-13
 
