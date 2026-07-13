@@ -8,4 +8,11 @@ describe("review prompts", () => {
 		expect(objective).toContain("strictly limited");
 		expect(objective).toContain("maintenance risk");
 	});
+
+	it("keeps JSON repair isolated from repository review instructions", async () => {
+		const repair = await loadPrompt("repair-json");
+		expect(repair).toContain("JSON formatting stage");
+		expect(repair).toContain("Do not inspect a repository");
+		expect(repair).not.toContain("Read the immutable snapshot files");
+	});
 });

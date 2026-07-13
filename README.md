@@ -67,7 +67,7 @@ Supported thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`
 
 While the review runs, Pi shows an animated stage indicator with elapsed time and reviewer or validator completion counts. The conversation retains concise milestones for PR resolution, triage, task summary, independent review, validation, and the final result. It never displays child-agent reasoning or raw subprocess output.
 
-A reviewer must return a coverage receipt for every changed file. Missing coverage, invalid output after one repair attempt, model failure, or cancellation makes the review incomplete. Incomplete reviews are never published.
+A reviewer must return a coverage receipt for every changed file. Missing coverage, invalid output from a required stage after one isolated repair attempt, model failure, or cancellation makes the review incomplete. If triage alone returns invalid output twice, the command reports the fallback and continues reviewing because ambiguity defaults to review. Incomplete reviews are never published.
 
 ## GitHub comments
 

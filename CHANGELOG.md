@@ -5,6 +5,8 @@
 - Added an animated `/code-review` stage indicator with elapsed time and parallel-work counters.
 - Added concise conversation milestones for PR resolution, triage, summary, review, and validation.
 - Documented Pi's `quietStartup` setting and the `pi --verbose` override.
+- Continued reviews safely when triage returns invalid structured output twice.
+- Isolated JSON repair calls from repository context and disabled their tools.
 
 ## 0.1.1 - 2026-07-13
 

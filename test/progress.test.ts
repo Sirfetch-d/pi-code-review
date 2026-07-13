@@ -71,6 +71,24 @@ describe("ReviewProgressPresenter", () => {
 		presenter.dispose();
 	});
 
+	it("retains an explicit triage fallback milestone", () => {
+		const writeMessage = vi.fn();
+		const presenter = new ReviewProgressPresenter(
+			{ setWidget: vi.fn(), setStatus: vi.fn() },
+			writeMessage,
+		);
+		presenter.handle({
+			type: "triage-fallback",
+			reason: "Continuing with review by default.",
+		});
+		expect(writeMessage).toHaveBeenCalledOnce();
+		expect(writeMessage.mock.calls[0][0]).toContain("Triage fallback");
+		expect(writeMessage.mock.calls[0][0]).toContain(
+			"Continuing with review by default.",
+		);
+		presenter.dispose();
+	});
+
 	it("cleans up idempotently and tolerates UI failures", () => {
 		const setWidget = vi.fn(() => {
 			throw new Error("widget unavailable");

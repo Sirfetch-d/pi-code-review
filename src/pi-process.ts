@@ -13,6 +13,7 @@ export interface PiAgentRequest {
 	signal?: AbortSignal;
 	runner?: ProcessRunner;
 	executable?: string;
+	tools?: readonly string[];
 }
 
 function invocation(
@@ -211,6 +212,13 @@ export async function runPiAgent(request: PiAgentRequest): Promise<string> {
 			encoding: "utf8",
 			mode: 0o600,
 		});
+		const toolArgs =
+			request.tools?.length === 0
+				? ["--no-tools"]
+				: [
+						"--tools",
+						(request.tools ?? ["read", "grep", "find", "ls"]).join(","),
+					];
 		const args = [
 			"--mode",
 			"json",
@@ -225,8 +233,7 @@ export async function runPiAgent(request: PiAgentRequest): Promise<string> {
 			request.selection.model,
 			"--thinking",
 			request.selection.thinking,
-			"--tools",
-			"read,grep,find,ls",
+			...toolArgs,
 			"--append-system-prompt",
 			promptPath,
 			request.task,

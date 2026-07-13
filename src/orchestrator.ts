@@ -20,6 +20,7 @@ export interface AgentExecution {
 	task: string;
 	selection: ModelSelection;
 	signal?: AbortSignal;
+	tools?: readonly string[];
 }
 
 export type AgentExecutor = (execution: AgentExecution) => Promise<string>;
@@ -34,6 +35,7 @@ export type ReviewStage =
 export type ReviewProgressEvent =
 	| { type: "stage"; stage: ReviewStage; total?: number }
 	| { type: "triage-complete"; review: boolean; reason: string }
+	| { type: "triage-fallback"; reason: string }
 	| { type: "summary-complete"; summary: string }
 	| { type: "reviewer-complete"; completed: number; total: number }
 	| { type: "reviewers-complete"; total: number; candidates: number }
@@ -52,9 +54,26 @@ export interface OrchestratorRequest {
 	onProgress?: (event: ReviewProgressEvent) => void | Promise<void>;
 }
 
-const REVIEWER_CONTRACT = `Return JSON: {"schemaVersion":1,"coverage":{"complete":boolean,"reviewedFiles":["path"]},"findings":[Finding]}. Finding is either {"kind":"code","id":"...","category":"instructions|bug|regression|permission|security|maintenance|goal|scope","title":"...","description":"...","evidence":"...","introducedByPr":"...","path":"...","line":1,"side":"LEFT|RIGHT","startLine":1 optional,"suggestion":"..." optional} or {"kind":"task-omission", same base fields, "requirement":"...", "path":"..." optional}.`;
+const TRIAGE_CONTRACT = `{"schemaVersion":1,"review":true|false,"reason":"..."}`;
 
-const VALIDATOR_CONTRACT = `Return JSON: {"schemaVersion":1,"findingId":"...","valid":boolean,"confidence":0-100 integer,"evidence":"...","rejectionReason":"..." optional,"finding":the complete corrected Finding}.`;
+const SUMMARY_CONTRACT = `{"schemaVersion":1,"summary":"..."}`;
+
+const REVIEWER_CONTRACT = `{"schemaVersion":1,"coverage":{"complete":boolean,"reviewedFiles":["path"]},"findings":[Finding]}. Finding is either {"kind":"code","id":"...","category":"instructions|bug|regression|permission|security|maintenance|goal|scope","title":"...","description":"...","evidence":"...","introducedByPr":"...","path":"...","line":1,"side":"LEFT|RIGHT","startLine":1 optional,"suggestion":"..." optional} or {"kind":"task-omission", same base fields, "requirement":"...", "path":"..." optional}.`;
+
+const VALIDATOR_CONTRACT = `{"schemaVersion":1,"findingId":"...","valid":boolean,"confidence":0-100 integer,"evidence":"...","rejectionReason":"..." optional,"finding":the complete corrected Finding}.`;
+
+const TRIAGE_FALLBACK_REASON =
+	"Triage did not return structured output; continuing with review by default.";
+
+class InvalidStageOutputError extends Error {
+	constructor(
+		readonly stage: PromptName,
+		message: string,
+	) {
+		super(message);
+		this.name = "InvalidStageOutputError";
+	}
+}
 
 async function reportProgress(
 	request: OrchestratorRequest,
@@ -71,6 +90,7 @@ async function executeParsed<T>(
 	request: OrchestratorRequest,
 	promptName: PromptName,
 	task: string,
+	contract: string,
 	parse: (text: string) => T,
 ): Promise<T> {
 	const prompt = await loadPrompt(promptName);
@@ -86,15 +106,17 @@ async function executeParsed<T>(
 		const repairPrompt = await loadPrompt("repair-json");
 		const repaired = await request.execute({
 			prompt: repairPrompt,
-			task: `${task}\n\nInvalid prior output:\n${output}\n\nValidation error: ${error instanceof Error ? error.message : "invalid output"}`,
+			task: `Required JSON contract:\n<contract>\n${contract}\n</contract>\n\nInvalid prior response:\n<invalid-response>\n${output}\n</invalid-response>\n\nParser error: ${error instanceof Error ? error.message : "invalid output"}`,
 			selection: request.selection,
 			signal: request.signal,
+			tools: [],
 		});
 		try {
 			return parse(repaired);
 		} catch (repairError) {
 			const preview = repaired.replace(/\s+/g, " ").slice(0, 500);
-			throw new Error(
+			throw new InvalidStageOutputError(
+				promptName,
 				`${promptName} returned invalid JSON after repair: ${repairError instanceof Error ? repairError.message : "invalid output"}. Preview: ${preview || "(empty)"}`,
 			);
 		}
@@ -148,17 +170,28 @@ export async function runReview(
 	try {
 		const baseTask = `Snapshot manifest: ${request.manifestPath}. Read every referenced file needed for your role.`;
 		await reportProgress(request, { type: "stage", stage: activeStage });
-		const triage = await executeParsed(
-			request,
-			"triage",
-			baseTask,
-			parseTriage,
-		);
-		await reportProgress(request, {
-			type: "triage-complete",
-			review: triage.review,
-			reason: triage.reason,
-		});
+		let triage: ReturnType<typeof parseTriage>;
+		try {
+			triage = await executeParsed(
+				request,
+				"triage",
+				baseTask,
+				TRIAGE_CONTRACT,
+				parseTriage,
+			);
+			await reportProgress(request, {
+				type: "triage-complete",
+				review: triage.review,
+				reason: triage.reason,
+			});
+		} catch (error) {
+			if (!(error instanceof InvalidStageOutputError)) throw error;
+			triage = { review: true, reason: TRIAGE_FALLBACK_REASON };
+			await reportProgress(request, {
+				type: "triage-fallback",
+				reason: TRIAGE_FALLBACK_REASON,
+			});
+		}
 		if (!triage.review) {
 			return {
 				status: "skipped",
@@ -174,6 +207,7 @@ export async function runReview(
 			request,
 			"summary",
 			baseTask,
+			SUMMARY_CONTRACT,
 			parseSummary,
 		);
 		await reportProgress(request, {
@@ -201,6 +235,7 @@ export async function runReview(
 					request,
 					name,
 					reviewerTask,
+					REVIEWER_CONTRACT,
 					parseReviewerOutput,
 				);
 				verifyCoverage(
@@ -234,6 +269,7 @@ export async function runReview(
 				request,
 				validatorPrompt(finding),
 				`${baseTask}\n\nCandidate finding:\n${JSON.stringify(finding)}\n\n${VALIDATOR_CONTRACT}`,
+				VALIDATOR_CONTRACT,
 				parseValidatorOutput,
 			);
 			if (

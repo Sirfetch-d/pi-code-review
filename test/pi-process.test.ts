@@ -60,4 +60,31 @@ describe("runPiAgent", () => {
 			await fs.rm(directory, { recursive: true, force: true });
 		}
 	});
+
+	it("disables all tools for formatting-only executions", async () => {
+		let captured: ProcessRequest | undefined;
+		const output = JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: '{"ok":true}' }],
+				stopReason: "end",
+			},
+		});
+		await runPiAgent({
+			prompt: "format JSON",
+			task: "invalid response",
+			cwd: process.cwd(),
+			selection: { model: "provider/model", thinking: "high" },
+			tools: [],
+			executable: "/fake/pi",
+			runner: async (request) => {
+				captured = request;
+				return { stdout: `${output}\n`, stderr: "", exitCode: 0 };
+			},
+		});
+		expect(captured?.args).toContain("--no-tools");
+		expect(captured?.args).not.toContain("--tools");
+		expect(captured?.args).not.toContain("read,grep,find,ls");
+	});
 });

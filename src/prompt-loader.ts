@@ -12,12 +12,13 @@ export type PromptName =
 	| "repair-json";
 
 export async function loadPrompt(name: PromptName): Promise<string> {
-	const shared = await fs.readFile(
-		new URL("prompts/shared.md", import.meta.url),
-		"utf8",
-	);
 	const role = await fs.readFile(
 		new URL(`prompts/${name}.md`, import.meta.url),
+		"utf8",
+	);
+	if (name === "repair-json") return role.trim();
+	const shared = await fs.readFile(
+		new URL("prompts/shared.md", import.meta.url),
 		"utf8",
 	);
 	return `${shared.trim()}\n\n${role.trim()}`.trim();

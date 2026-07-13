@@ -115,6 +115,115 @@ describe("runReview", () => {
 		});
 	});
 
+	it("continues review when triage and its repair both return invalid JSON", async () => {
+		const events: ReviewProgressEvent[] = [];
+		let repairExecution: AgentExecution | undefined;
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (execution.prompt.includes("Decide whether this pull request")) {
+					return "I reviewed the repository and this change is substantive.";
+				}
+				if (execution.prompt.includes("JSON formatting stage")) {
+					repairExecution = execution;
+					return "The pull request should be reviewed.";
+				}
+				return responseFor(execution);
+			},
+			onProgress: (event) => {
+				events.push(event);
+			},
+		});
+		expect(result.status).toBe("complete");
+		expect(events).toContainEqual({
+			type: "triage-fallback",
+			reason:
+				"Triage did not return structured output; continuing with review by default.",
+		});
+		expect(repairExecution?.tools).toEqual([]);
+		expect(repairExecution?.task).toContain("Required JSON contract:");
+		expect(repairExecution?.task).toContain('"schemaVersion":1');
+		expect(repairExecution?.task).toContain("Invalid prior response:");
+		expect(repairExecution?.task).not.toContain("/tmp/manifest.json");
+	});
+
+	it("uses a valid repaired triage decision", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (execution.prompt.includes("Decide whether this pull request"))
+					return "This is trivial.";
+				if (execution.prompt.includes("JSON formatting stage")) {
+					return JSON.stringify({
+						schemaVersion: 1,
+						review: false,
+						reason: "Automated metadata only",
+					});
+				}
+				throw new Error("No later stage should run");
+			},
+		});
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toBe("Automated metadata only");
+	});
+
+	it("does not convert triage execution failure into a review decision", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async () => {
+				throw new Error("Provider unavailable");
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures).toEqual(["Provider unavailable"]);
+	});
+
+	it("keeps triage cancellation aborted instead of falling back", async () => {
+		const controller = new AbortController();
+		const events: ReviewProgressEvent[] = [];
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			signal: controller.signal,
+			execute: async () => {
+				controller.abort();
+				throw new Error("pi was aborted");
+			},
+			onProgress: (event) => {
+				events.push(event);
+			},
+		});
+		expect(result.status).toBe("aborted");
+		expect(events.at(-1)).toEqual({ type: "aborted", stage: "triage" });
+		expect(events.some((event) => event.type === "triage-fallback")).toBe(
+			false,
+		);
+	});
+
+	it("keeps double-invalid required-stage output incomplete", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (execution.prompt.includes("clearly trivial"))
+					return responseFor(execution);
+				return "Natural language instead of JSON";
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures[0]).toContain(
+			"summary returned invalid JSON after repair",
+		);
+	});
+
 	it("reports the active stage when required work fails", async () => {
 		const events: ReviewProgressEvent[] = [];
 		const result = await runReview({

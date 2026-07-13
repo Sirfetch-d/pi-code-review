@@ -89,6 +89,9 @@ export class ReviewProgressPresenter {
 					`${event.review ? "Review required" : "Review skipped"}: ${event.reason}`,
 				]);
 				break;
+			case "triage-fallback":
+				this.milestone("Triage fallback", [event.reason]);
+				break;
 			case "summary-complete":
 				this.milestone("Task summary completed", [event.summary]);
 				break;
