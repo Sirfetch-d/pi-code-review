@@ -37,6 +37,13 @@ export type ReviewProgressEvent =
 	| { type: "triage-complete"; review: boolean; reason: string }
 	| { type: "triage-fallback"; reason: string }
 	| { type: "summary-complete"; summary: string }
+	| {
+			type: "reviewer-coverage-retry";
+			reviewer: string;
+			missing: number;
+			unexpected: number;
+			incomplete: boolean;
+	  }
 	| { type: "reviewer-complete"; completed: number; total: number }
 	| { type: "reviewers-complete"; total: number; candidates: number }
 	| { type: "validator-complete"; completed: number; total: number }
@@ -123,17 +130,53 @@ async function executeParsed<T>(
 	}
 }
 
-function verifyCoverage(output: ReviewerOutput, expectedFiles: string[]): void {
-	if (!output.coverage.complete)
-		throw new Error("Reviewer reported incomplete coverage");
-	const expected = [...new Set(expectedFiles)].sort();
+export function expectedChangedFiles(snapshot: PullRequestSnapshot): string[] {
+	return [...new Set(snapshot.files.map((file) => file.path))].sort();
+}
+
+interface CoverageMismatch {
+	incomplete: boolean;
+	missingFiles: string[];
+	unexpectedFiles: string[];
+}
+
+function compareCoverage(
+	output: ReviewerOutput,
+	expectedFiles: string[],
+): CoverageMismatch | undefined {
 	const actual = [...new Set(output.coverage.reviewedFiles)].sort();
-	if (
-		expected.length !== actual.length ||
-		expected.some((file, index) => file !== actual[index])
-	) {
-		throw new Error("Reviewer coverage receipt does not match changed files");
-	}
+	const expectedSet = new Set(expectedFiles);
+	const actualSet = new Set(actual);
+	const mismatch = {
+		incomplete: !output.coverage.complete,
+		missingFiles: expectedFiles.filter((file) => !actualSet.has(file)),
+		unexpectedFiles: actual.filter((file) => !expectedSet.has(file)),
+	};
+	return mismatch.incomplete ||
+		mismatch.missingFiles.length > 0 ||
+		mismatch.unexpectedFiles.length > 0
+		? mismatch
+		: undefined;
+}
+
+function coverageInstructions(expectedFiles: string[]): string {
+	return `Expected changed files (copy these paths exactly into coverage.reviewedFiles after inspecting every file):\n<expected-files>\n${JSON.stringify(expectedFiles, null, 2)}\n</expected-files>\nInspect documentation, tests, changelogs, and AGENTS.md files as well as source files. If every listed file was inspected, return complete:true and the exact array. Otherwise return complete:false and only paths actually inspected. Do not add ./ prefixes, absolute paths, aliases, or previous rename paths.`;
+}
+
+function reviewerRepairContract(expectedFiles: string[]): string {
+	return `${REVIEWER_CONTRACT}\n\n${coverageInstructions(expectedFiles)}\nDuring JSON repair, use complete:true with the exact expected array only when the invalid prior response explicitly says every expected changed file was reviewed. Otherwise use complete:false and include only supported paths.`;
+}
+
+function coverageFailure(reviewer: string, mismatch: CoverageMismatch): Error {
+	const details: string[] = [];
+	if (mismatch.incomplete) details.push("Reviewer reported complete:false.");
+	if (mismatch.missingFiles.length > 0)
+		details.push(`Missing files: ${mismatch.missingFiles.join(", ")}`);
+	if (mismatch.unexpectedFiles.length > 0)
+		details.push(`Unexpected files: ${mismatch.unexpectedFiles.join(", ")}`);
+	return new Error(
+		`${reviewer} coverage mismatch after retry. ${details.join(" ")}`,
+	);
 }
 
 async function mapLimited<T, R>(
@@ -214,39 +257,58 @@ export async function runReview(
 			type: "summary-complete",
 			summary,
 		});
-		const reviewerNames: PromptName[] = [
-			"instructions-review",
-			"instructions-review",
-			"bug-review",
-			"bug-review",
-			"objective-review",
+		const reviewerSpecs: Array<{ name: PromptName; label: string }> = [
+			{ name: "instructions-review", label: "instructions-review #1" },
+			{ name: "instructions-review", label: "instructions-review #2" },
+			{ name: "bug-review", label: "bug-review #1" },
+			{ name: "bug-review", label: "bug-review #2" },
+			{ name: "objective-review", label: "objective-review #1" },
 		];
-		const reviewerTask = `${baseTask}\n\nPR summary: ${summary}\n\n${REVIEWER_CONTRACT}`;
+		const expectedFiles = expectedChangedFiles(request.snapshot);
+		const coverageTask = coverageInstructions(expectedFiles);
+		const repairContract = reviewerRepairContract(expectedFiles);
 		activeStage = "reviewers";
 		await reportProgress(request, {
 			type: "stage",
 			stage: activeStage,
-			total: reviewerNames.length,
+			total: reviewerSpecs.length,
 		});
 		let reviewerCompleted = 0;
 		const reviewers = await Promise.all(
-			reviewerNames.map(async (name) => {
-				const reviewer = await executeParsed(
+			reviewerSpecs.map(async ({ name, label }) => {
+				const reviewerTask = `${baseTask}\n\nReviewer instance: ${label}\n\nPR summary: ${summary}\n\n${coverageTask}\n\nReturn JSON matching this contract:\n${REVIEWER_CONTRACT}`;
+				let reviewer = await executeParsed(
 					request,
 					name,
 					reviewerTask,
-					REVIEWER_CONTRACT,
+					repairContract,
 					parseReviewerOutput,
 				);
-				verifyCoverage(
-					reviewer,
-					request.snapshot.files.map((file) => file.path),
-				);
+				let mismatch = compareCoverage(reviewer, expectedFiles);
+				if (mismatch) {
+					await reportProgress(request, {
+						type: "reviewer-coverage-retry",
+						reviewer: label,
+						missing: mismatch.missingFiles.length,
+						unexpected: mismatch.unexpectedFiles.length,
+						incomplete: mismatch.incomplete,
+					});
+					const retryTask = `${reviewerTask}\n\nCoverage retry required. Inspect any missing files, re-check the complete expected list, preserve still-valid findings, and return one complete replacement reviewer result.\n\nPrevious structured reviewer output:\n<previous-output>\n${JSON.stringify(reviewer)}\n</previous-output>\n\nMissing files:\n${JSON.stringify(mismatch.missingFiles)}\n\nUnexpected files:\n${JSON.stringify(mismatch.unexpectedFiles)}\n\nPrevious complete flag: ${reviewer.coverage.complete}`;
+					reviewer = await executeParsed(
+						request,
+						name,
+						retryTask,
+						repairContract,
+						parseReviewerOutput,
+					);
+					mismatch = compareCoverage(reviewer, expectedFiles);
+					if (mismatch) throw coverageFailure(label, mismatch);
+				}
 				reviewerCompleted += 1;
 				await reportProgress(request, {
 					type: "reviewer-complete",
 					completed: reviewerCompleted,
-					total: reviewerNames.length,
+					total: reviewerSpecs.length,
 				});
 				return reviewer;
 			}),
@@ -254,7 +316,7 @@ export async function runReview(
 		const candidates = reviewers.flatMap((reviewer) => reviewer.findings);
 		await reportProgress(request, {
 			type: "reviewers-complete",
-			total: reviewerNames.length,
+			total: reviewerSpecs.length,
 			candidates: candidates.length,
 		});
 		activeStage = "validation";

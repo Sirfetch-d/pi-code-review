@@ -95,6 +95,22 @@ export class ReviewProgressPresenter {
 			case "summary-complete":
 				this.milestone("Task summary completed", [event.summary]);
 				break;
+			case "reviewer-coverage-retry": {
+				this.update(`Retrying coverage · ${event.reviewer}`);
+				const reasons = [
+					event.incomplete ? "incomplete receipt" : "",
+					event.missing > 0
+						? `${event.missing} missing file${event.missing === 1 ? "" : "s"}`
+						: "",
+					event.unexpected > 0
+						? `${event.unexpected} unexpected path${event.unexpected === 1 ? "" : "s"}`
+						: "",
+				].filter(Boolean);
+				this.milestone("Reviewer coverage retry", [
+					`${event.reviewer}: ${reasons.join(", ")}`,
+				]);
+				break;
+			}
 			case "reviewer-complete":
 				this.update(STAGE_LABELS.reviewers, event.completed, event.total);
 				break;

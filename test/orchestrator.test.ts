@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	type AgentExecution,
+	expectedChangedFiles,
 	type ReviewProgressEvent,
 	runReview,
 } from "../src/orchestrator.ts";
@@ -81,7 +82,160 @@ describe("runReview", () => {
 			execute: async (execution) => responseFor(execution, false),
 		});
 		expect(result.status).toBe("incomplete");
-		expect(result.failures[0]).toContain("incomplete coverage");
+		expect(result.failures[0]).toContain("coverage mismatch after retry");
+		expect(result.failures[0]).toContain("complete:false");
+	});
+
+	it("derives a sorted deduplicated expected file list", () => {
+		expect(
+			expectedChangedFiles({
+				...snapshot,
+				files: [
+					{ path: "z.ts", status: "modified", additions: 1, deletions: 0 },
+					{ path: "a.ts", status: "modified", additions: 1, deletions: 0 },
+					{ path: "z.ts", status: "modified", additions: 1, deletions: 0 },
+				],
+			}),
+		).toEqual(["a.ts", "z.ts"]);
+	});
+
+	it("retries only the reviewer with mismatched coverage", async () => {
+		const events: ReviewProgressEvent[] = [];
+		const reviewerCalls = new Map<string, number>();
+		const twoFileSnapshot: PullRequestSnapshot = {
+			...snapshot,
+			files: [
+				{ path: "b.ts", status: "modified", additions: 1, deletions: 0 },
+				{ path: "a.ts", status: "modified", additions: 1, deletions: 0 },
+			],
+		};
+		const result = await runReview({
+			snapshot: twoFileSnapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (!label) throw new Error("Missing reviewer label");
+				const calls = (reviewerCalls.get(label) ?? 0) + 1;
+				reviewerCalls.set(label, calls);
+				expect(execution.task).toContain('[\n  "a.ts",\n  "b.ts"\n]');
+				return JSON.stringify({
+					schemaVersion: 1,
+					coverage: {
+						complete: true,
+						reviewedFiles:
+							label === "bug-review #1" && calls === 1
+								? ["a.ts"]
+								: ["a.ts", "b.ts"],
+					},
+					findings: [],
+				});
+			},
+			onProgress: (event) => {
+				events.push(event);
+			},
+		});
+		expect(result.status).toBe("complete");
+		expect(reviewerCalls.get("bug-review #1")).toBe(2);
+		expect(
+			[...reviewerCalls.entries()]
+				.filter(([label]) => label !== "bug-review #1")
+				.sort(([left], [right]) => left.localeCompare(right)),
+		).toEqual([
+			["bug-review #2", 1],
+			["instructions-review #1", 1],
+			["instructions-review #2", 1],
+			["objective-review #1", 1],
+		]);
+		expect(events).toContainEqual({
+			type: "reviewer-coverage-retry",
+			reviewer: "bug-review #1",
+			missing: 1,
+			unexpected: 0,
+			incomplete: false,
+		});
+	});
+
+	it("gives reviewer repair the exact list without snapshot context", async () => {
+		let repairExecution: AgentExecution | undefined;
+		let objectiveReturnedProse = false;
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.task.includes("Reviewer instance: objective-review #1") &&
+					!execution.prompt.includes("JSON formatting stage") &&
+					!objectiveReturnedProse
+				) {
+					objectiveReturnedProse = true;
+					return "I reviewed every expected changed file and found no issues.";
+				}
+				if (execution.prompt.includes("JSON formatting stage")) {
+					repairExecution = execution;
+					return JSON.stringify({
+						schemaVersion: 1,
+						coverage: { complete: true, reviewedFiles: ["a.ts"] },
+						findings: [],
+					});
+				}
+				return responseFor(execution);
+			},
+		});
+		expect(result.status).toBe("complete");
+		expect(repairExecution?.tools).toEqual([]);
+		expect(repairExecution?.task).toContain('[\n  "a.ts"\n]');
+		expect(repairExecution?.task).toContain(
+			"only when the invalid prior response explicitly says every expected changed file was reviewed",
+		);
+		expect(repairExecution?.task).not.toContain("/tmp/manifest.json");
+	});
+
+	it("reports exact persistent coverage differences", async () => {
+		const twoFileSnapshot: PullRequestSnapshot = {
+			...snapshot,
+			files: [
+				{ path: "a.ts", status: "modified", additions: 1, deletions: 0 },
+				{ path: "b.ts", status: "modified", additions: 1, deletions: 0 },
+			],
+		};
+		const result = await runReview({
+			snapshot: twoFileSnapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const isTarget = execution.task.includes(
+					"Reviewer instance: bug-review #1",
+				);
+				return JSON.stringify({
+					schemaVersion: 1,
+					coverage: {
+						complete: true,
+						reviewedFiles: isTarget ? ["./a.ts"] : ["a.ts", "b.ts"],
+					},
+					findings: [],
+				});
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures[0]).toContain(
+			"bug-review #1 coverage mismatch after retry",
+		);
+		expect(result.failures[0]).toContain("Missing files: a.ts, b.ts");
+		expect(result.failures[0]).toContain("Unexpected files: ./a.ts");
 	});
 
 	it("reports ordered stages and reviewer completion counts", async () => {

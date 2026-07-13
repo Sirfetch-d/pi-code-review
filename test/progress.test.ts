@@ -89,6 +89,29 @@ describe("ReviewProgressPresenter", () => {
 		presenter.dispose();
 	});
 
+	it("shows and retains targeted reviewer coverage retries", () => {
+		const setStatus = vi.fn();
+		const writeMessage = vi.fn();
+		const presenter = new ReviewProgressPresenter(
+			{ setWidget: vi.fn(), setStatus },
+			writeMessage,
+		);
+		presenter.handle({
+			type: "reviewer-coverage-retry",
+			reviewer: "bug-review #2",
+			missing: 2,
+			unexpected: 1,
+			incomplete: false,
+		});
+		expect(setStatus.mock.calls.at(-1)?.[1]).toContain(
+			"Retrying coverage · bug-review #2",
+		);
+		expect(writeMessage.mock.calls[0][0]).toContain(
+			"2 missing files, 1 unexpected path",
+		);
+		presenter.dispose();
+	});
+
 	it("cleans up idempotently and tolerates UI failures", () => {
 		const setWidget = vi.fn(() => {
 			throw new Error("widget unavailable");

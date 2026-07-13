@@ -1,6 +1,6 @@
 {
 	"name": "@sirfetch-d/pi-code-review",
-	"version": "0.1.2",
+	"version": "0.1.3",
 	"description": "High-signal multi-agent pull request reviews for Pi",
 	"type": "module",
 	"license": "MIT",
