@@ -37,4 +37,11 @@ describe("buildReviewPayload", () => {
 			buildReviewPayload({ ...result, status: "incomplete" }),
 		).toThrow();
 	});
+
+	it("localizes the final GitHub summary without changing the marker", () => {
+		const payload = buildReviewPayload(result, "zh-CN");
+		expect(payload.body).toContain("## 代码审查");
+		expect(payload.body).toContain("未发现问题");
+		expect(payload.body).toContain("<!-- pi-code-review@0.1.3 head:head -->");
+	});
 });

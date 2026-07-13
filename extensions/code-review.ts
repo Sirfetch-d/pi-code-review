@@ -6,6 +6,7 @@ import {
 	verifyLocalCheckout,
 } from "../src/github.ts";
 import { resolveInstructions } from "../src/instructions.ts";
+import { detectReportLanguage, type ReportLanguage } from "../src/language.ts";
 import { runReview } from "../src/orchestrator.ts";
 import { runPiAgent } from "../src/pi-process.ts";
 import { ReviewProgressPresenter } from "../src/progress.ts";
@@ -26,6 +27,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 		description: "Review a GitHub pull request with independent Pi agents",
 		handler: async (args, ctx) => {
 			let progress: ReviewProgressPresenter | undefined;
+			let reportLanguage: ReportLanguage = "en";
 			try {
 				const options = parseArguments(args);
 				if (!ctx.model) throw new Error("No active Pi model is selected");
@@ -77,6 +79,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 					resolved.repositoryRoot,
 					snapshot.files,
 				);
+				reportLanguage = detectReportLanguage(instructions);
 				const files = await writeSnapshot(snapshot, instructions);
 				try {
 					const result = await runReview({
@@ -91,7 +94,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 								cwd: resolved.repositoryRoot,
 							}),
 					});
-					display(pi, renderReport(result));
+					display(pi, renderReport(result, reportLanguage));
 					if (!options.comment) return;
 					if (result.status !== "complete") {
 						ctx.ui.notify("Incomplete review was not published", "warning");
@@ -102,7 +105,7 @@ export default function codeReviewExtension(pi: ExtensionAPI): void {
 						snapshot.owner,
 						snapshot.repo,
 						snapshot.number,
-						buildReviewPayload(result),
+						buildReviewPayload(result, reportLanguage),
 						{ cwd: resolved.repositoryRoot, signal: ctx.signal },
 					);
 					ctx.ui.notify("GitHub review published", "info");
