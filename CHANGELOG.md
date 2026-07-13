@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.4 - 2026-07-13
+## 0.1.5 - 2026-07-13
 
 - Localized only final terminal and GitHub review templates to Chinese when applicable AGENTS.md content is predominantly Chinese.
 
