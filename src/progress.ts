@@ -111,6 +111,13 @@ export class ReviewProgressPresenter {
 				]);
 				break;
 			}
+			case "reviewer-recovery-retry": {
+				this.update(`Recovering reviewer · ${event.reviewer}`);
+				this.milestone("Reviewer recovery retry", [
+					`${event.reviewer} terminated; retrying same-spec attempt ${event.attempt}.`,
+				]);
+				break;
+			}
 			case "reviewer-complete":
 				this.update(STAGE_LABELS.reviewers, event.completed, event.total);
 				break;

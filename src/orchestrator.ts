@@ -7,6 +7,7 @@ import {
 	parseValidatorOutput,
 } from "./results.ts";
 import type {
+	AgentOutcome,
 	Finding,
 	ModelSelection,
 	PullRequestSnapshot,
@@ -21,9 +22,13 @@ export interface AgentExecution {
 	selection: ModelSelection;
 	signal?: AbortSignal;
 	tools?: readonly string[];
+	attempt: number;
+	label?: string;
 }
 
-export type AgentExecutor = (execution: AgentExecution) => Promise<string>;
+export type AgentExecutor = (
+	execution: AgentExecution,
+) => Promise<AgentOutcome>;
 
 export type ReviewStage =
 	| "triage"
@@ -44,6 +49,7 @@ export type ReviewProgressEvent =
 			unexpected: number;
 			incomplete: boolean;
 	  }
+	| { type: "reviewer-recovery-retry"; reviewer: string; attempt: number }
 	| { type: "reviewer-complete"; completed: number; total: number }
 	| { type: "reviewers-complete"; total: number; candidates: number }
 	| { type: "validator-complete"; completed: number; total: number }
@@ -72,6 +78,8 @@ const VALIDATOR_CONTRACT = `{"schemaVersion":1,"findingId":"...","valid":boolean
 const TRIAGE_FALLBACK_REASON =
 	"Triage did not return structured output; continuing with review by default.";
 
+const REVIEWER_RECOVERY_MAX_ATTEMPTS = 2;
+
 class InvalidStageOutputError extends Error {
 	constructor(
 		readonly stage: PromptName,
@@ -79,6 +87,68 @@ class InvalidStageOutputError extends Error {
 	) {
 		super(message);
 		this.name = "InvalidStageOutputError";
+	}
+}
+
+export interface ExecutionDiagnostics {
+	stage: ReviewStage | PromptName;
+	label?: string;
+	requestedModel: string;
+	thinking: string;
+	attempt: number;
+	piRetryAttempts: number;
+	stopReason?: string;
+	errorMessage?: string;
+	partialText?: string;
+}
+
+/**
+ * Raised when an isolated agent execution terminally fails (terminated,
+ * aborted, no output, model mismatch). Carries the diagnostics needed to
+ * produce an attributable failure report.
+ */
+export class AgentExecutionError extends Error {
+	constructor(
+		readonly diagnostics: ExecutionDiagnostics,
+		message: string,
+	) {
+		super(message);
+		this.name = "AgentExecutionError";
+	}
+}
+
+function requestedProviderModel(selection: ModelSelection): string {
+	return selection.model;
+}
+
+function resolvedProviderModel(resolved: {
+	provider: string;
+	id: string;
+}): string {
+	return `${resolved.provider}/${resolved.id}`;
+}
+
+function validateResolvedModel(
+	selection: ModelSelection,
+	outcome: AgentOutcome,
+): void {
+	if (!outcome.resolvedModel) return;
+	const requested = requestedProviderModel(selection);
+	const resolved = resolvedProviderModel(outcome.resolvedModel);
+	if (requested !== resolved) {
+		throw new AgentExecutionError(
+			{
+				stage: "reviewers",
+				requestedModel: requested,
+				thinking: selection.thinking,
+				attempt: 1,
+				piRetryAttempts: outcome.piRetryAttempts,
+				stopReason: outcome.stopReason,
+				errorMessage: `model mismatch: requested ${requested}, resolved ${resolved}`,
+				partialText: outcome.ok ? outcome.text : outcome.partialText,
+			},
+			`model mismatch: requested ${requested}, resolved ${resolved} (context ${outcome.resolvedModel.contextWindow}, maxTokens ${outcome.resolvedModel.maxTokens})`,
+		);
 	}
 }
 
@@ -93,31 +163,69 @@ async function reportProgress(
 	}
 }
 
+interface ExecutionOptions {
+	stage: ReviewStage | PromptName;
+	label?: string;
+	attempt?: number;
+}
+
+async function runExecutor(
+	request: OrchestratorRequest,
+	prompt: string,
+	task: string,
+	options: ExecutionOptions,
+	tools?: readonly string[],
+): Promise<string> {
+	const outcome = await request.execute({
+		prompt,
+		task,
+		selection: request.selection,
+		signal: request.signal,
+		tools,
+		attempt: options.attempt ?? 1,
+		label: options.label,
+	});
+	validateResolvedModel(request.selection, outcome);
+	if (!outcome.ok) {
+		throw new AgentExecutionError(
+			{
+				stage: options.stage,
+				label: options.label,
+				requestedModel: requestedProviderModel(request.selection),
+				thinking: request.selection.thinking,
+				attempt: options.attempt ?? 1,
+				piRetryAttempts: outcome.piRetryAttempts,
+				stopReason: outcome.stopReason,
+				errorMessage: outcome.errorMessage,
+				partialText: outcome.partialText,
+			},
+			outcome.errorMessage ?? `Pi stopped: ${outcome.stopReason}`,
+		);
+	}
+	return outcome.text;
+}
+
 async function executeParsed<T>(
 	request: OrchestratorRequest,
 	promptName: PromptName,
 	task: string,
 	contract: string,
 	parse: (text: string) => T,
+	options: ExecutionOptions = { stage: promptName },
 ): Promise<T> {
 	const prompt = await loadPrompt(promptName);
-	const output = await request.execute({
-		prompt,
-		task,
-		selection: request.selection,
-		signal: request.signal,
-	});
+	const output = await runExecutor(request, prompt, task, options);
 	try {
 		return parse(output);
 	} catch (error) {
 		const repairPrompt = await loadPrompt("repair-json");
-		const repaired = await request.execute({
-			prompt: repairPrompt,
-			task: `Required JSON contract:\n<contract>\n${contract}\n</contract>\n\nInvalid prior response:\n<invalid-response>\n${output}\n</invalid-response>\n\nParser error: ${error instanceof Error ? error.message : "invalid output"}`,
-			selection: request.selection,
-			signal: request.signal,
-			tools: [],
-		});
+		const repaired = await runExecutor(
+			request,
+			repairPrompt,
+			`Required JSON contract:\n<contract>\n${contract}\n</contract>\n\nInvalid prior response:\n<invalid-response>\n${output}\n</invalid-response>\n\nParser error: ${error instanceof Error ? error.message : "invalid output"}`,
+			options,
+			[],
+		);
 		try {
 			return parse(repaired);
 		} catch (repairError) {
@@ -167,16 +275,237 @@ function reviewerRepairContract(expectedFiles: string[]): string {
 	return `${REVIEWER_CONTRACT}\n\n${coverageInstructions(expectedFiles)}\nDuring JSON repair, use complete:true with the exact expected array only when the invalid prior response explicitly says every expected changed file was reviewed. Otherwise use complete:false and include only supported paths.`;
 }
 
-function coverageFailure(reviewer: string, mismatch: CoverageMismatch): Error {
+function coverageFailure(
+	reviewer: string,
+	mismatch: CoverageMismatch,
+	selection: ModelSelection,
+	attempt: number,
+): AgentExecutionError {
 	const details: string[] = [];
 	if (mismatch.incomplete) details.push("Reviewer reported complete:false.");
 	if (mismatch.missingFiles.length > 0)
 		details.push(`Missing files: ${mismatch.missingFiles.join(", ")}`);
 	if (mismatch.unexpectedFiles.length > 0)
 		details.push(`Unexpected files: ${mismatch.unexpectedFiles.join(", ")}`);
-	return new Error(
-		`${reviewer} coverage mismatch after retry. ${details.join(" ")}`,
+	const message = `${reviewer} coverage mismatch after retry. ${details.join(" ")}`;
+	return new AgentExecutionError(
+		{
+			stage: "reviewers",
+			label: reviewer,
+			requestedModel: requestedProviderModel(selection),
+			thinking: selection.thinking,
+			attempt,
+			piRetryAttempts: 0,
+			stopReason: "coverage",
+			errorMessage: message,
+		},
+		message,
 	);
+}
+
+interface ReviewerFailure {
+	label: string;
+	diagnostics: ExecutionDiagnostics;
+	message: string;
+}
+
+interface ReviewerBatchResult {
+	reviewers: ReviewerOutput[];
+	failures: ReviewerFailure[];
+	completed: number;
+}
+
+function isRecoverableTermination(error: unknown): boolean {
+	if (!(error instanceof AgentExecutionError)) return false;
+	const { stopReason, errorMessage } = error.diagnostics;
+	if (stopReason === "aborted") return false;
+	if (errorMessage?.includes("model mismatch")) return false;
+	if (errorMessage?.includes("coverage mismatch")) return false;
+	return stopReason === "error" || stopReason === "terminated";
+}
+
+/**
+ * Run all reviewers in parallel with full isolation. A single reviewer's
+ * transient termination is recovered once with the same model, thinking,
+ * prompt, tools, manifest, and coverage contract. Other reviewers keep
+ * running and their results are preserved. Partial output is never used; it
+ * stays on the failure diagnostics for reporting only.
+ */
+async function runReviewers(
+	request: OrchestratorRequest,
+	specs: Array<{ name: PromptName; label: string }>,
+	baseTask: string,
+	summary: string,
+	coverageTask: string,
+	repairContract: string,
+	expectedFiles: string[],
+): Promise<ReviewerBatchResult> {
+	let completed = 0;
+	const settled = await Promise.allSettled(
+		specs.map(async ({ name, label }) => {
+			try {
+				const reviewer = await runSingleReviewer(
+					request,
+					name,
+					label,
+					baseTask,
+					summary,
+					coverageTask,
+					repairContract,
+					expectedFiles,
+				);
+				completed += 1;
+				await reportProgress(request, {
+					type: "reviewer-complete",
+					completed,
+					total: specs.length,
+				});
+				return reviewer;
+			} catch (error) {
+				if (
+					error instanceof AgentExecutionError &&
+					isRecoverableTermination(error) &&
+					error.diagnostics.attempt < REVIEWER_RECOVERY_MAX_ATTEMPTS
+				) {
+					await reportProgress(request, {
+						type: "reviewer-recovery-retry",
+						reviewer: label,
+						attempt: error.diagnostics.attempt + 1,
+					});
+					const recovered = await runSingleReviewer(
+						request,
+						name,
+						label,
+						baseTask,
+						summary,
+						coverageTask,
+						repairContract,
+						expectedFiles,
+						error.diagnostics.attempt + 1,
+					);
+					completed += 1;
+					await reportProgress(request, {
+						type: "reviewer-complete",
+						completed,
+						total: specs.length,
+					});
+					return recovered;
+				}
+				throw error;
+			}
+		}),
+	);
+	const reviewers: ReviewerOutput[] = [];
+	const failures: ReviewerFailure[] = [];
+	for (const result of settled) {
+		if (result.status === "fulfilled") {
+			reviewers.push(result.value);
+		} else {
+			const error = result.reason;
+			if (error instanceof AgentExecutionError) {
+				failures.push({
+					label: error.diagnostics.label ?? "reviewer",
+					diagnostics: error.diagnostics,
+					message: error.message,
+				});
+			} else if (error instanceof InvalidStageOutputError) {
+				failures.push({
+					label: "reviewer",
+					diagnostics: {
+						stage: error.stage,
+						requestedModel: requestedProviderModel(request.selection),
+						thinking: request.selection.thinking,
+						attempt: 1,
+						piRetryAttempts: 0,
+						errorMessage: error.message,
+					},
+					message: error.message,
+				});
+			} else {
+				const message =
+					error instanceof Error ? error.message : "Unknown reviewer failure";
+				failures.push({
+					label: "reviewer",
+					diagnostics: {
+						stage: "reviewers",
+						requestedModel: requestedProviderModel(request.selection),
+						thinking: request.selection.thinking,
+						attempt: 1,
+						piRetryAttempts: 0,
+						errorMessage: message,
+					},
+					message,
+				});
+			}
+		}
+	}
+	return { reviewers, failures, completed: reviewers.length };
+}
+
+async function runSingleReviewer(
+	request: OrchestratorRequest,
+	name: PromptName,
+	label: string,
+	baseTask: string,
+	summary: string,
+	coverageTask: string,
+	repairContract: string,
+	expectedFiles: string[],
+	attempt = 1,
+): Promise<ReviewerOutput> {
+	const reviewerTask = `${baseTask}\n\nReviewer instance: ${label}\n\nPR summary: ${summary}\n\n${coverageTask}\n\nReturn JSON matching this contract:\n${REVIEWER_CONTRACT}`;
+	let reviewer = await executeParsed(
+		request,
+		name,
+		reviewerTask,
+		repairContract,
+		parseReviewerOutput,
+		{ stage: "reviewers", label, attempt },
+	);
+	let mismatch = compareCoverage(reviewer, expectedFiles);
+	if (mismatch) {
+		await reportProgress(request, {
+			type: "reviewer-coverage-retry",
+			reviewer: label,
+			missing: mismatch.missingFiles.length,
+			unexpected: mismatch.unexpectedFiles.length,
+			incomplete: mismatch.incomplete,
+		});
+		const retryTask = `${reviewerTask}\n\nCoverage retry required. Inspect any missing files, re-check the complete expected list, preserve still-valid findings, and return one complete replacement reviewer result.\n\nPrevious structured reviewer output:\n<previous-output>\n${JSON.stringify(reviewer)}\n</previous-output>\n\nMissing files:\n${JSON.stringify(mismatch.missingFiles)}\n\nUnexpected files:\n${JSON.stringify(mismatch.unexpectedFiles)}\n\nPrevious complete flag: ${reviewer.coverage.complete}`;
+		reviewer = await executeParsed(
+			request,
+			name,
+			retryTask,
+			repairContract,
+			parseReviewerOutput,
+			{ stage: "reviewers", label, attempt },
+		);
+		mismatch = compareCoverage(reviewer, expectedFiles);
+		if (mismatch)
+			throw coverageFailure(label, mismatch, request.selection, attempt);
+	}
+	return reviewer;
+}
+
+function formatReviewerFailures(
+	failures: ReviewerFailure[],
+	completed: number,
+	total: number,
+): string {
+	const lines = failures.map((failure) => {
+		const d = failure.diagnostics;
+		const parts = [
+			`- reviewer: ${failure.label}`,
+			`- model: ${d.requestedModel}`,
+			`- thinking: ${d.thinking}`,
+			`- attempt: ${d.attempt}`,
+			`- stop reason: ${d.stopReason ?? "unknown"}`,
+			`- Pi retry attempts: ${d.piRetryAttempts}`,
+			`- error: ${d.errorMessage ?? failure.message}`,
+		];
+		return parts.join("\n");
+	});
+	return `Review incomplete during independent review\n${lines.join("\n")}\n- reviewers completed: ${completed}/${total}\n- failed reviewer output excluded from review results`;
 }
 
 async function mapLimited<T, R>(
@@ -273,46 +602,36 @@ export async function runReview(
 			stage: activeStage,
 			total: reviewerSpecs.length,
 		});
-		let reviewerCompleted = 0;
-		const reviewers = await Promise.all(
-			reviewerSpecs.map(async ({ name, label }) => {
-				const reviewerTask = `${baseTask}\n\nReviewer instance: ${label}\n\nPR summary: ${summary}\n\n${coverageTask}\n\nReturn JSON matching this contract:\n${REVIEWER_CONTRACT}`;
-				let reviewer = await executeParsed(
-					request,
-					name,
-					reviewerTask,
-					repairContract,
-					parseReviewerOutput,
-				);
-				let mismatch = compareCoverage(reviewer, expectedFiles);
-				if (mismatch) {
-					await reportProgress(request, {
-						type: "reviewer-coverage-retry",
-						reviewer: label,
-						missing: mismatch.missingFiles.length,
-						unexpected: mismatch.unexpectedFiles.length,
-						incomplete: mismatch.incomplete,
-					});
-					const retryTask = `${reviewerTask}\n\nCoverage retry required. Inspect any missing files, re-check the complete expected list, preserve still-valid findings, and return one complete replacement reviewer result.\n\nPrevious structured reviewer output:\n<previous-output>\n${JSON.stringify(reviewer)}\n</previous-output>\n\nMissing files:\n${JSON.stringify(mismatch.missingFiles)}\n\nUnexpected files:\n${JSON.stringify(mismatch.unexpectedFiles)}\n\nPrevious complete flag: ${reviewer.coverage.complete}`;
-					reviewer = await executeParsed(
-						request,
-						name,
-						retryTask,
-						repairContract,
-						parseReviewerOutput,
-					);
-					mismatch = compareCoverage(reviewer, expectedFiles);
-					if (mismatch) throw coverageFailure(label, mismatch);
-				}
-				reviewerCompleted += 1;
-				await reportProgress(request, {
-					type: "reviewer-complete",
-					completed: reviewerCompleted,
-					total: reviewerSpecs.length,
-				});
-				return reviewer;
-			}),
+		const reviewerResults = await runReviewers(
+			request,
+			reviewerSpecs,
+			baseTask,
+			summary,
+			coverageTask,
+			repairContract,
+			expectedFiles,
 		);
+		if (reviewerResults.failures.length > 0) {
+			const completed = reviewerResults.completed;
+			const message = formatReviewerFailures(
+				reviewerResults.failures,
+				completed,
+				reviewerSpecs.length,
+			);
+			await reportProgress(request, {
+				type: "failed",
+				stage: activeStage,
+				message,
+			});
+			return {
+				status: "incomplete",
+				snapshot: request.snapshot,
+				findings: [],
+				reason: "A required review stage failed.",
+				failures: [message],
+			};
+		}
+		const reviewers = reviewerResults.reviewers;
 		const candidates = reviewers.flatMap((reviewer) => reviewer.findings);
 		await reportProgress(request, {
 			type: "reviewers-complete",

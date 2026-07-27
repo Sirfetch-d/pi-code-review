@@ -71,6 +71,8 @@ Final terminal and GitHub review templates automatically use Chinese when the ro
 
 A reviewer receives the exact dynamic changed-file list and must return a matching coverage receipt. A mismatched reviewer retries once with missing and unexpected paths identified; a second mismatch makes the review incomplete. Invalid output from a required stage after one isolated repair attempt, model failure, or cancellation also makes the review incomplete. If triage alone returns invalid output twice, the command reports the fallback and continues reviewing because ambiguity defaults to review. Incomplete reviews are never published.
 
+Reviewers run fully isolated: one reviewer terminating does not cancel the others, and their completed results are preserved. A reviewer that terminally fails with a retryable `terminated` is recovered once with the same model, thinking, prompt, tools, snapshot manifest, and coverage contract; if recovery still fails, the review stays incomplete and the failed reviewer's output is excluded from results. Each subprocess reports its resolved provider/model, context window, and max tokens; a mismatch with the requested model fails the review before validation rather than running to completion on the wrong model. Final failure reports name the stage, reviewer, requested and resolved model, thinking level, attempt, Pi retry attempts, stop reason, and how many reviewers completed.
+
 ## GitHub comments
 
 `--comment` publishes one pull request review. Mappable findings become inline comments; task omissions without a safe diff location remain in the review summary. Terminal and GitHub summaries include an explicit advisory merge recommendation. The package never submits a formal GitHub approval or requests changes.
@@ -84,7 +86,7 @@ Published reviews include an AI-generated disclaimer and a hidden package-versio
 - `gh ... exited`: run `gh auth status` and confirm the current checkout matches the PR URL repository.
 - No PR for the current branch: pass a PR number or URL.
 - PR head mismatch: check out the target PR head and remove or commit tracked worktree changes before reviewing.
-- Review incomplete: inspect the reported failed stage and rerun. The package does not convert partial coverage into a clean result.
+- Review incomplete: inspect the reported failed stage, reviewer, model, and stop reason, then rerun. The package does not convert partial coverage or partial reviewer output into a clean result.
 - Large PR incomplete: use a model with sufficient context or split the pull request. Diff content is never silently truncated.
 
 ## Development

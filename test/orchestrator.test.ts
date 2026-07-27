@@ -5,7 +5,7 @@ import {
 	type ReviewProgressEvent,
 	runReview,
 } from "../src/orchestrator.ts";
-import type { PullRequestSnapshot } from "../src/types.ts";
+import type { AgentOutcome, PullRequestSnapshot } from "../src/types.ts";
 
 const snapshot: PullRequestSnapshot = {
 	owner: "acme",
@@ -35,22 +35,48 @@ const candidateFinding = {
 	requirement: "Implement the requested behavior.",
 };
 
-function responseFor(execution: AgentExecution, complete = true): string {
+function success(text: string): AgentOutcome {
+	return {
+		ok: true,
+		text,
+		stopReason: "end",
+		partialText: text,
+		piRetryAttempts: 0,
+	};
+}
+
+function terminated(errorMessage = "terminated"): AgentOutcome {
+	return {
+		ok: false,
+		stopReason: "error",
+		errorMessage,
+		partialText: "partial diagnostics only",
+		piRetryAttempts: 0,
+	};
+}
+
+function responseFor(execution: AgentExecution, complete = true): AgentOutcome {
 	if (execution.prompt.includes("clearly trivial")) {
-		return JSON.stringify({
-			schemaVersion: 1,
-			review: true,
-			reason: "Substantive change",
-		});
+		return success(
+			JSON.stringify({
+				schemaVersion: 1,
+				review: true,
+				reason: "Substantive change",
+			}),
+		);
 	}
 	if (execution.prompt.includes("Summarize the intended task")) {
-		return JSON.stringify({ schemaVersion: 1, summary: "Fix the widget" });
+		return success(
+			JSON.stringify({ schemaVersion: 1, summary: "Fix the widget" }),
+		);
 	}
-	return JSON.stringify({
-		schemaVersion: 1,
-		coverage: { complete, reviewedFiles: ["a.ts"] },
-		findings: [],
-	});
+	return success(
+		JSON.stringify({
+			schemaVersion: 1,
+			coverage: { complete, reviewedFiles: ["a.ts"] },
+			findings: [],
+		}),
+	);
 }
 
 describe("runReview", () => {
@@ -125,17 +151,19 @@ describe("runReview", () => {
 				const calls = (reviewerCalls.get(label) ?? 0) + 1;
 				reviewerCalls.set(label, calls);
 				expect(execution.task).toContain('[\n  "a.ts",\n  "b.ts"\n]');
-				return JSON.stringify({
-					schemaVersion: 1,
-					coverage: {
-						complete: true,
-						reviewedFiles:
-							label === "bug-review #1" && calls === 1
-								? ["a.ts"]
-								: ["a.ts", "b.ts"],
-					},
-					findings: [],
-				});
+				return success(
+					JSON.stringify({
+						schemaVersion: 1,
+						coverage: {
+							complete: true,
+							reviewedFiles:
+								label === "bug-review #1" && calls === 1
+									? ["a.ts"]
+									: ["a.ts", "b.ts"],
+						},
+						findings: [],
+					}),
+				);
 			},
 			onProgress: (event) => {
 				events.push(event);
@@ -176,15 +204,19 @@ describe("runReview", () => {
 					!objectiveReturnedProse
 				) {
 					objectiveReturnedProse = true;
-					return "I reviewed every expected changed file and found no issues.";
+					return success(
+						"I reviewed every expected changed file and found no issues.",
+					);
 				}
 				if (execution.prompt.includes("JSON formatting stage")) {
 					repairExecution = execution;
-					return JSON.stringify({
-						schemaVersion: 1,
-						coverage: { complete: true, reviewedFiles: ["a.ts"] },
-						findings: [],
-					});
+					return success(
+						JSON.stringify({
+							schemaVersion: 1,
+							coverage: { complete: true, reviewedFiles: ["a.ts"] },
+							findings: [],
+						}),
+					);
 				}
 				return responseFor(execution);
 			},
@@ -220,14 +252,16 @@ describe("runReview", () => {
 				const isTarget = execution.task.includes(
 					"Reviewer instance: bug-review #1",
 				);
-				return JSON.stringify({
-					schemaVersion: 1,
-					coverage: {
-						complete: true,
-						reviewedFiles: isTarget ? ["./a.ts"] : ["a.ts", "b.ts"],
-					},
-					findings: [],
-				});
+				return success(
+					JSON.stringify({
+						schemaVersion: 1,
+						coverage: {
+							complete: true,
+							reviewedFiles: isTarget ? ["./a.ts"] : ["a.ts", "b.ts"],
+						},
+						findings: [],
+					}),
+				);
 			},
 		});
 		expect(result.status).toBe("incomplete");
@@ -278,11 +312,13 @@ describe("runReview", () => {
 			selection: { model: "provider/model", thinking: "high" },
 			execute: async (execution) => {
 				if (execution.prompt.includes("Decide whether this pull request")) {
-					return "I reviewed the repository and this change is substantive.";
+					return success(
+						"I reviewed the repository and this change is substantive.",
+					);
 				}
 				if (execution.prompt.includes("JSON formatting stage")) {
 					repairExecution = execution;
-					return "The pull request should be reviewed.";
+					return success("The pull request should be reviewed.");
 				}
 				return responseFor(execution);
 			},
@@ -310,13 +346,15 @@ describe("runReview", () => {
 			selection: { model: "provider/model", thinking: "high" },
 			execute: async (execution) => {
 				if (execution.prompt.includes("Decide whether this pull request"))
-					return "This is trivial.";
+					return success("This is trivial.");
 				if (execution.prompt.includes("JSON formatting stage")) {
-					return JSON.stringify({
-						schemaVersion: 1,
-						review: false,
-						reason: "Automated metadata only",
-					});
+					return success(
+						JSON.stringify({
+							schemaVersion: 1,
+							review: false,
+							reason: "Automated metadata only",
+						}),
+					);
 				}
 				throw new Error("No later stage should run");
 			},
@@ -369,7 +407,7 @@ describe("runReview", () => {
 			execute: async (execution) => {
 				if (execution.prompt.includes("clearly trivial"))
 					return responseFor(execution);
-				return "Natural language instead of JSON";
+				return success("Natural language instead of JSON");
 			},
 		});
 		expect(result.status).toBe("incomplete");
@@ -404,33 +442,41 @@ describe("runReview", () => {
 			selection: { model: "provider/model", thinking: "high" },
 			execute: async (execution) => {
 				if (execution.prompt.includes("clearly trivial")) {
-					return JSON.stringify({
-						schemaVersion: 1,
-						review: true,
-						reason: "Substantive change",
-					});
+					return success(
+						JSON.stringify({
+							schemaVersion: 1,
+							review: true,
+							reason: "Substantive change",
+						}),
+					);
 				}
 				if (execution.prompt.includes("Summarize the intended task")) {
-					return JSON.stringify({
-						schemaVersion: 1,
-						summary: "Implement the requirement",
-					});
+					return success(
+						JSON.stringify({
+							schemaVersion: 1,
+							summary: "Implement the requirement",
+						}),
+					);
 				}
 				if (execution.task.includes("Candidate finding:")) {
-					return JSON.stringify({
-						schemaVersion: 1,
-						findingId: candidateFinding.id,
-						valid: true,
-						confidence: 90,
-						evidence: "Confirmed",
-						finding: candidateFinding,
-					});
+					return success(
+						JSON.stringify({
+							schemaVersion: 1,
+							findingId: candidateFinding.id,
+							valid: true,
+							confidence: 90,
+							evidence: "Confirmed",
+							finding: candidateFinding,
+						}),
+					);
 				}
-				return JSON.stringify({
-					schemaVersion: 1,
-					coverage: { complete: true, reviewedFiles: ["a.ts"] },
-					findings: [candidateFinding],
-				});
+				return success(
+					JSON.stringify({
+						schemaVersion: 1,
+						coverage: { complete: true, reviewedFiles: ["a.ts"] },
+						findings: [candidateFinding],
+					}),
+				);
 			},
 			onProgress: (event) => {
 				events.push(event);
@@ -465,5 +511,173 @@ describe("runReview", () => {
 			},
 		});
 		expect(result.status).toBe("complete");
+	});
+
+	it("recovers a single terminated reviewer with same-spec retry and completes 5/5", async () => {
+		const events: ReviewProgressEvent[] = [];
+		const terminatedOnce = new Set<string>();
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (
+					label === "bug-review #2" &&
+					!terminatedOnce.has(label) &&
+					!execution.prompt.includes("Coverage retry")
+				) {
+					terminatedOnce.add(label);
+					return terminated("terminated");
+				}
+				return responseFor(execution);
+			},
+			onProgress: (event) => {
+				events.push(event);
+			},
+		});
+		expect(result.status).toBe("complete");
+		expect(terminatedOnce.has("bug-review #2")).toBe(true);
+		expect(events).toContainEqual({
+			type: "reviewer-recovery-retry",
+			reviewer: "bug-review #2",
+			attempt: 2,
+		});
+		expect(events).toContainEqual({
+			type: "reviewers-complete",
+			total: 5,
+			candidates: 0,
+		});
+	});
+
+	it("keeps other reviewers' results when one fails recovery and returns incomplete", async () => {
+		const events: ReviewProgressEvent[] = [];
+		const attempts = new Map<string, number>();
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (label === "bug-review #1") {
+					attempts.set(label, (attempts.get(label) ?? 0) + 1);
+					return terminated("terminated");
+				}
+				return responseFor(execution);
+			},
+			onProgress: (event) => {
+				events.push(event);
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(attempts.get("bug-review #1")).toBe(2);
+		expect(result.failures.length).toBeGreaterThan(0);
+		expect(result.failures[0]).toContain("bug-review #1");
+		expect(result.failures[0]).toContain("provider/model");
+		expect(result.failures[0]).toContain("terminated");
+		expect(result.failures[0]).toContain("reviewers completed: 4/5");
+		expect(events).toContainEqual({
+			type: "reviewer-recovery-retry",
+			reviewer: "bug-review #1",
+			attempt: 2,
+		});
+		expect(events.some((event) => event.type === "reviewers-complete")).toBe(
+			false,
+		);
+	});
+
+	it("does not lose completed reviewer state when another fails", async () => {
+		const completed = new Set<string>();
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "provider/model", thinking: "high" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (label === "bug-review #1") return terminated("terminated");
+				if (label) completed.add(label);
+				return responseFor(execution);
+			},
+			onProgress: (event) => {
+				if (event.type === "reviewer-complete") {
+					expect(event.completed).toBeGreaterThan(0);
+				}
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(completed.size).toBe(4);
+	});
+
+	it("reports structured failure with model, thinking, attempt and stop reason", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "deepseek/deepseek-v4-pro", thinking: "max" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (label === "objective-review #1") return terminated("terminated");
+				return responseFor(execution);
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures[0]).toContain("objective-review #1");
+		expect(result.failures[0]).toContain("deepseek/deepseek-v4-pro");
+		expect(result.failures[0]).toContain("thinking: max");
+		expect(result.failures[0]).toContain("stop reason: error");
+		expect(result.failures[0]).toContain("attempt: 2");
+		expect(result.failures[0]).toContain("reviewers completed: 4/5");
+	});
+
+	it("fails before validation when subprocess resolved model differs from request", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "deepseek/deepseek-v4-pro", thinking: "max" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return {
+						...responseFor(execution),
+						resolvedModel: {
+							provider: "anthropic",
+							id: "claude-sonnet-4",
+							contextWindow: 200000,
+							maxTokens: 8192,
+						},
+					};
+				}
+				return responseFor(execution);
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures[0]).toContain("model mismatch");
+		expect(result.failures[0]).toContain("deepseek/deepseek-v4-pro");
+		expect(result.failures[0]).toContain("anthropic/claude-sonnet-4");
 	});
 });
