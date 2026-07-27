@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 - 2026-07-27
 
 - Isolated parallel reviewers so one terminated reviewer no longer cancels the batch; completed reviewer results are preserved.
 - Added same-spec targeted recovery for a reviewer that terminally fails with a retryable `terminated`, reusing the model, thinking, prompt, tools, snapshot manifest, and coverage contract.
