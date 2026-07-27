@@ -22,7 +22,7 @@ export interface AgentExecution {
 	selection: ModelSelection;
 	signal?: AbortSignal;
 	tools?: readonly string[];
-	attempt: number;
+	attempt?: number;
 	label?: string;
 }
 
@@ -131,6 +131,7 @@ function resolvedProviderModel(resolved: {
 function validateResolvedModel(
 	selection: ModelSelection,
 	outcome: AgentOutcome,
+	options: ExecutionOptions,
 ): void {
 	if (!outcome.resolvedModel) return;
 	const requested = requestedProviderModel(selection);
@@ -138,10 +139,11 @@ function validateResolvedModel(
 	if (requested !== resolved) {
 		throw new AgentExecutionError(
 			{
-				stage: "reviewers",
+				stage: options.stage,
+				label: options.label,
 				requestedModel: requested,
 				thinking: selection.thinking,
-				attempt: 1,
+				attempt: options.attempt ?? 1,
 				piRetryAttempts: outcome.piRetryAttempts,
 				stopReason: outcome.stopReason,
 				errorMessage: `model mismatch: requested ${requested}, resolved ${resolved}`,
@@ -185,7 +187,7 @@ async function runExecutor(
 		attempt: options.attempt ?? 1,
 		label: options.label,
 	});
-	validateResolvedModel(request.selection, outcome);
+	validateResolvedModel(request.selection, outcome, options);
 	if (!outcome.ok) {
 		throw new AgentExecutionError(
 			{

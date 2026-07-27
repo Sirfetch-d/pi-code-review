@@ -110,7 +110,6 @@ function updateStreamingState(line: string, state: StreamingState): void {
 		) {
 			state.finalText = part.text;
 			if (!state.partialText) state.partialText = part.text;
-			else state.partialText = part.text;
 		}
 	}
 }

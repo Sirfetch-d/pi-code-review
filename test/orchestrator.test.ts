@@ -680,4 +680,36 @@ describe("runReview", () => {
 		expect(result.failures[0]).toContain("deepseek/deepseek-v4-pro");
 		expect(result.failures[0]).toContain("anthropic/claude-sonnet-4");
 	});
+
+	it("reports the failed stage when a reviewer subprocess resolves the wrong model", async () => {
+		const result = await runReview({
+			snapshot,
+			manifestPath: "/tmp/manifest.json",
+			selection: { model: "deepseek/deepseek-v4-pro", thinking: "max" },
+			execute: async (execution) => {
+				if (
+					execution.prompt.includes("clearly trivial") ||
+					execution.prompt.includes("Summarize the intended task")
+				) {
+					return responseFor(execution);
+				}
+				const label = /Reviewer instance: ([^\n]+)/.exec(execution.task)?.[1];
+				if (label === "bug-review #1") {
+					return {
+						...terminated("terminated"),
+						resolvedModel: {
+							provider: "anthropic",
+							id: "claude-sonnet-4",
+							contextWindow: 200000,
+							maxTokens: 8192,
+						},
+					};
+				}
+				return responseFor(execution);
+			},
+		});
+		expect(result.status).toBe("incomplete");
+		expect(result.failures[0]).toContain("bug-review #1");
+		expect(result.failures[0]).toContain("model mismatch");
+	});
 });
