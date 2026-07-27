@@ -3,3 +3,6 @@ coverage/
 *.tgz
 .DS_Store
 *.log
+
+# Browser automation artifacts
+.playwright-mcp/

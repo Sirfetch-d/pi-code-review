@@ -3,7 +3,7 @@ import { existsSync, promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ProcessRunner, runChecked } from "./process.ts";
-import type { ModelSelection } from "./types.ts";
+import type { AgentOutcome, ModelSelection, ResolvedModel } from "./types.ts";
 
 export interface PiAgentRequest {
 	prompt: string;
@@ -31,100 +31,117 @@ function invocation(
 		: { command: process.execPath, args };
 }
 
-function finalAssistantText(output: string): string {
-	let finalText = "";
-	for (const line of output.split("\n")) {
-		if (!line.trim()) continue;
-		let event: unknown;
-		try {
-			event = JSON.parse(line);
-		} catch {
-			throw new Error("Pi subprocess returned malformed JSONL");
-		}
-		if (
-			typeof event !== "object" ||
-			event === null ||
-			!("type" in event) ||
-			event.type !== "message_end"
-		)
-			continue;
-		if (
-			!("message" in event) ||
-			typeof event.message !== "object" ||
-			event.message === null
-		)
-			continue;
-		const message = event.message as Record<string, unknown>;
-		if (message.role !== "assistant" || !Array.isArray(message.content))
-			continue;
-		for (const part of message.content) {
-			if (
-				typeof part === "object" &&
-				part !== null &&
-				"type" in part &&
-				part.type === "text" &&
-				"text" in part &&
-				typeof part.text === "string"
-			) {
-				finalText = part.text;
-			}
-		}
-		if (message.stopReason === "error" || message.stopReason === "aborted") {
-			throw new Error(
-				typeof message.errorMessage === "string"
-					? message.errorMessage
-					: `Pi stopped: ${message.stopReason}`,
-			);
-		}
-	}
-	if (!finalText)
-		throw new Error("Pi subprocess returned no final assistant output");
-	return finalText;
+const TERMINAL_STOP_REASONS = new Set(["error", "aborted"]);
+
+interface StreamingState {
+	finalText: string;
+	partialText: string;
+	stopReason: string;
+	errorMessage: string | undefined;
+	resolvedModel: ResolvedModel | undefined;
+	piRetryAttempts: number;
 }
 
-function updateFinalText(line: string, current: string): string {
-	if (!line.trim()) return current;
+function newStreamingState(): StreamingState {
+	return {
+		finalText: "",
+		partialText: "",
+		stopReason: "end",
+		errorMessage: undefined,
+		resolvedModel: undefined,
+		piRetryAttempts: 0,
+	};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function captureResolvedModel(event: unknown, state: StreamingState): void {
+	if (
+		!isRecord(event) ||
+		event.type !== "model_select" ||
+		!isRecord(event.model)
+	)
+		return;
+	const model = event.model;
+	const provider = typeof model.provider === "string" ? model.provider : "";
+	const id = typeof model.id === "string" ? model.id : "";
+	const contextWindow =
+		typeof model.contextWindow === "number" ? model.contextWindow : 0;
+	const maxTokens = typeof model.maxTokens === "number" ? model.maxTokens : 0;
+	if (!provider || !id || contextWindow <= 0 || maxTokens <= 0) return;
+	state.resolvedModel = { provider, id, contextWindow, maxTokens };
+}
+
+function updateStreamingState(line: string, state: StreamingState): void {
+	if (!line.trim()) return;
 	let event: unknown;
 	try {
 		event = JSON.parse(line);
 	} catch {
 		throw new Error("Pi subprocess returned malformed JSONL");
 	}
+	captureResolvedModel(event, state);
 	if (
-		typeof event !== "object" ||
-		event === null ||
-		!("type" in event) ||
+		!isRecord(event) ||
 		event.type !== "message_end" ||
-		!("message" in event) ||
-		typeof event.message !== "object" ||
-		event.message === null
+		!isRecord(event.message)
 	) {
-		return current;
+		return;
 	}
-	const message = event.message as Record<string, unknown>;
-	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		throw new Error(
-			typeof message.errorMessage === "string"
-				? message.errorMessage
-				: `Pi stopped: ${message.stopReason}`,
-		);
+	const message = event.message;
+	if (typeof message.stopReason === "string")
+		state.stopReason = message.stopReason;
+	if (typeof message.errorMessage === "string")
+		state.errorMessage = message.errorMessage;
+	if (
+		typeof message.retryAttempts === "number" &&
+		message.retryAttempts > state.piRetryAttempts
+	) {
+		state.piRetryAttempts = message.retryAttempts;
 	}
-	if (message.role !== "assistant" || !Array.isArray(message.content))
-		return current;
-	let updated = current;
+	if (message.role !== "assistant" || !Array.isArray(message.content)) return;
 	for (const part of message.content) {
 		if (
-			typeof part === "object" &&
-			part !== null &&
-			"type" in part &&
+			isRecord(part) &&
 			part.type === "text" &&
-			"text" in part &&
 			typeof part.text === "string"
 		) {
-			updated = part.text;
+			state.finalText = part.text;
+			if (!state.partialText) state.partialText = part.text;
 		}
 	}
-	return updated;
+}
+
+function buildOutcome(state: StreamingState): AgentOutcome {
+	const common = {
+		partialText: state.partialText,
+		resolvedModel: state.resolvedModel,
+		piRetryAttempts: state.piRetryAttempts,
+	};
+	if (TERMINAL_STOP_REASONS.has(state.stopReason) || state.errorMessage) {
+		return {
+			ok: false,
+			stopReason: state.stopReason,
+			errorMessage: state.errorMessage ?? `Pi stopped: ${state.stopReason}`,
+			...common,
+		};
+	}
+	if (!state.finalText) {
+		return {
+			ok: false,
+			stopReason: state.stopReason,
+			errorMessage: "Pi subprocess returned no final assistant output",
+			...common,
+		};
+	}
+	return {
+		ok: true,
+		text: state.finalText,
+		stopReason: state.stopReason,
+		...common,
+	};
 }
 
 function runStreamingPi(
@@ -132,7 +149,7 @@ function runStreamingPi(
 	args: string[],
 	cwd: string,
 	signal?: AbortSignal,
-): Promise<string> {
+): Promise<AgentOutcome> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(command, args, {
 			cwd,
@@ -141,7 +158,7 @@ function runStreamingPi(
 		});
 		let buffer = "";
 		let stderr = "";
-		let finalText = "";
+		const state = newStreamingState();
 		let failure: Error | undefined;
 		let aborted = false;
 		let closed = false;
@@ -154,7 +171,7 @@ function runStreamingPi(
 		};
 		const processLine = (line: string) => {
 			try {
-				finalText = updateFinalText(line, finalText);
+				updateStreamingState(line, state);
 			} catch (error) {
 				fail(
 					error instanceof Error ? error : new Error("Invalid Pi JSONL event"),
@@ -190,19 +207,32 @@ function runStreamingPi(
 			signal?.removeEventListener("abort", abort);
 			if (buffer.trim() && !failure) processLine(buffer);
 			if (failure) reject(failure);
-			else if (aborted) reject(new Error(`${command} was aborted`));
+			else if (aborted)
+				resolve({
+					ok: false,
+					stopReason: "aborted",
+					errorMessage: `${command} was aborted`,
+					partialText: state.partialText,
+					resolvedModel: state.resolvedModel,
+					piRetryAttempts: state.piRetryAttempts,
+				});
 			else if (exitCode !== 0)
-				reject(
-					new Error(`${command} exited with ${exitCode}: ${stderr.trim()}`),
-				);
-			else if (!finalText)
-				reject(new Error("Pi subprocess returned no final assistant output"));
-			else resolve(finalText);
+				resolve({
+					ok: false,
+					stopReason: "error",
+					errorMessage: `${command} exited with ${exitCode}: ${stderr.trim()}`,
+					partialText: state.partialText,
+					resolvedModel: state.resolvedModel,
+					piRetryAttempts: state.piRetryAttempts,
+				});
+			else resolve(buildOutcome(state));
 		});
 	});
 }
 
-export async function runPiAgent(request: PiAgentRequest): Promise<string> {
+export async function runPiAgent(
+	request: PiAgentRequest,
+): Promise<AgentOutcome> {
 	const directory = await fs.mkdtemp(
 		path.join(os.tmpdir(), "pi-code-review-prompt-"),
 	);
@@ -253,7 +283,11 @@ export async function runPiAgent(request: PiAgentRequest): Promise<string> {
 			cwd: request.cwd,
 			signal: request.signal,
 		});
-		return finalAssistantText(result.stdout);
+		const state = newStreamingState();
+		for (const line of result.stdout.split("\n")) {
+			updateStreamingState(line, state);
+		}
+		return buildOutcome(state);
 	} finally {
 		await fs.rm(directory, { recursive: true, force: true });
 	}

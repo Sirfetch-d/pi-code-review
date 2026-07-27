@@ -112,6 +112,26 @@ describe("ReviewProgressPresenter", () => {
 		presenter.dispose();
 	});
 
+	it("shows and retains terminated reviewer recovery retries", () => {
+		const setStatus = vi.fn();
+		const writeMessage = vi.fn();
+		const presenter = new ReviewProgressPresenter(
+			{ setWidget: vi.fn(), setStatus },
+			writeMessage,
+		);
+		presenter.handle({
+			type: "reviewer-recovery-retry",
+			reviewer: "bug-review #2",
+			attempt: 2,
+		});
+		expect(setStatus.mock.calls.at(-1)?.[1]).toContain(
+			"Recovering reviewer · bug-review #2",
+		);
+		expect(writeMessage.mock.calls[0][0]).toContain("bug-review #2");
+		expect(writeMessage.mock.calls[0][0]).toContain("attempt 2");
+		presenter.dispose();
+	});
+
 	it("cleans up idempotently and tolerates UI failures", () => {
 		const setWidget = vi.fn(() => {
 			throw new Error("widget unavailable");

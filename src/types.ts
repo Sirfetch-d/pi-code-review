@@ -10,6 +10,44 @@ export const THINKING_LEVELS = [
 
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+/**
+ * Resolved model规格 captured from the subprocess JSONL stream, used to
+ * verify the subprocess actually ran the requested model. Optional because
+ * older or minimal Pi builds may not emit a model resolution event.
+ */
+export interface ResolvedModel {
+	provider: string;
+	id: string;
+	contextWindow: number;
+	maxTokens: number;
+}
+
+/**
+ * Outcome of a single isolated agent execution.
+ *
+ * `ok:false` covers terminal failures (terminated, aborted, no output, model
+ * mismatch). `partialText` preserves any assistant text observed before the
+ * failure for diagnostics only; it must never feed findings, validation, or
+ * aggregation.
+ */
+export type AgentOutcome =
+	| {
+			ok: true;
+			text: string;
+			stopReason: string;
+			partialText: string;
+			resolvedModel?: ResolvedModel;
+			piRetryAttempts: number;
+	  }
+	| {
+			ok: false;
+			stopReason: string;
+			errorMessage: string;
+			partialText: string;
+			resolvedModel?: ResolvedModel;
+			piRetryAttempts: number;
+	  };
+
 export type PullRequestTarget =
 	| { kind: "current" }
 	| { kind: "number"; number: number }
